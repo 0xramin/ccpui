@@ -1,0 +1,11 @@
+[package]
+name="fluent-reference"
+version="0.1.0"
+edition="2024"
+[dependencies]
+fluent-bundle="0.16"
+fluent-syntax="0.12"
+fluent-langneg="0.13"
+unic-langid="0.9"
+
+intl_pluralrules="7.0.2"

@@ -1,0 +1,4 @@
+Fluent parser and dedentation rules adapted to C from Project Fluent.
+https://github.com/projectfluent/fluent.js/tree/main/fluent-syntax
+Copyright Mozilla and Project Fluent contributors; Apache-2.0.
+Modified: C arena ownership, byte-based UTF-8 stream, error recovery, simplified AST.

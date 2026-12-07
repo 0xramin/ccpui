@@ -1,0 +1,4 @@
+Executed c_port_notify_tests.exe --live on Windows 10.
+live toast send/replace/history/remove/clear; temporary registration removed; failures=0
+Tests verified shell history; actual banner appearance and user clicking were not automated.
+After the worker-apartment fix, live sending from a worker thread followed by replacement/removal on the creating thread also passed.

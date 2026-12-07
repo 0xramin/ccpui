@@ -1,0 +1,4 @@
+Original geometric bitmap font fixture authored for the CPUI C port tests.
+Dedicated to the public domain under CC0 1.0 Universal.
+No outlines or images were copied from another font.
+Regenerate with validation/font/generate_bitmap_fixture.py.

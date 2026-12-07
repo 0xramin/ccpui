@@ -1,0 +1,17 @@
+/build*/
+/.vs/
+/out/
+/bin/
+**/CMakeFiles/
+**/CMakeCache.txt
+**/Testing/
+**/target/
+**/__pycache__/
+*.exe
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.exp
+/c-port-smoke.bmp
+/gallery-*.bmp

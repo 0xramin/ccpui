@@ -1,0 +1,23 @@
+CPUI
+Copyright 2026 Chenyme (https://github.com/chenyme) and DEEIX AI (https://deeix.com)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+The rendering layer (crates/cpui-render) is derived from
+Winc (https://github.com/DEEIX-AI/Winc), Copyright 2026 Chenyme and DEEIX AI,
+licensed under the Apache License, Version 2.0.
+
+The license does not grant permission to use the CPUI name or logo; see
+https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md.
+
+Experimental C Port Lab is an independent, incomplete derivative.
+Modified 2026-12-04 through 2026-12-05: blending, rounded rectangles, strokes, polygon, shadow,
+date, easing, inertia, color, hashing and flex logic adapted to C11.
+All 297 original icons converted once to static C geometry/metadata.
+Capture transitions and transparent alpha recovery adapted from CPUI.
+Added C Rich Text, menu bar, blur, glyph masks, CPU bands and multi-window/wakers.
+Added forms/actions, wallpaper, built-in locales, native window options and taskbar badges.
+New C state, controls, editor, retained commands and Windows UI Automation.
+Win32/GDI/Uniscribe/WIC adapters; vendored C Unicode libraries retain their licenses.
+Not affiliated with or endorsed by the upstream CPUI project.

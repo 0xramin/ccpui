@@ -1,0 +1,37 @@
+#include "c_port_widgets.h"
+#include "c_port_access.h"
+#include "../src/control_visual.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+static int checks,failures;static uint32_t pixels[320*240];static cp_canvas canvas;
+#define CHECK(x) do{checks++;if(!(x)){if(failures<15)fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);failures++;}}while(0)
+static void begin(cp_ui *u,cp_input input,float dt){cp_ui_begin(u,&canvas,&input,u->frame*.016f,dt);}
+static void radios(cp_ui *u,int *selected,int disabled){cp_button(u,10,(cp_rect){0,0,100,30},"Before");for(int i=1;i<=3;i++){bool old=cp_ui_set_enabled(u,i!=disabled);cp_radio(u,100+i,(cp_rect){0,(float)i*40,160,32},"Choice",selected,i);cp_ui_set_enabled(u,old);}cp_button(u,20,(cp_rect){0,180,100,30},"After");}
+static void group_frame(cp_ui *u,cp_input input,int *selected,int disabled){begin(u,input,.016f);radios(u,selected,disabled);cp_ui_end(u);}
+static cp_input arrow(uint32_t key){cp_input in={0};in.keys[0]=(cp_key_event){key,0,false};in.key_count=1;return in;}
+static void navigation(void){cp_ui u;cp_ui_init(&u,NULL,NULL);int selected=2;group_frame(&u,(cp_input){0},&selected,0);group_frame(&u,(cp_input){0},&selected,0);
+ u.focus=10;group_frame(&u,(cp_input){.tab=true},&selected,0);CHECK(u.focus==102);group_frame(&u,(cp_input){.tab=true},&selected,0);CHECK(u.focus==20);group_frame(&u,(cp_input){.tab=true,.shift=true},&selected,0);CHECK(u.focus==102);
+ group_frame(&u,arrow(CP_KEY_RIGHT),&selected,0);CHECK(u.focus==103&&selected==3);group_frame(&u,arrow(CP_KEY_DOWN),&selected,0);CHECK(u.focus==101&&selected==1);group_frame(&u,arrow(CP_KEY_LEFT),&selected,0);CHECK(u.focus==103&&selected==3);group_frame(&u,arrow(CP_KEY_UP),&selected,0);CHECK(u.focus==102&&selected==2);
+ group_frame(&u,(cp_input){0},&selected,2);u.focus=101;group_frame(&u,arrow(CP_KEY_RIGHT),&selected,2);CHECK(u.focus==103&&selected==3);group_frame(&u,arrow(CP_KEY_RIGHT),&selected,2);CHECK(u.focus==101&&selected==1);
+ /* The first declaration can be disabled; it must still route the enabled group. */
+ group_frame(&u,(cp_input){0},&selected,1);u.focus=102;group_frame(&u,arrow(CP_KEY_LEFT),&selected,1);CHECK(u.focus==103&&selected==3);
+ cp_input batch={0};batch.keys[0]=(cp_key_event){CP_KEY_RIGHT,0,false};batch.keys[1]=(cp_key_event){CP_KEY_RIGHT,0,false};batch.key_count=2;group_frame(&u,batch,&selected,0); /* previous enabled list skips first */
+ group_frame(&u,(cp_input){0},&selected,0);u.focus=101;group_frame(&u,batch,&selected,0);CHECK(u.focus==103&&selected==3);
+ u.focus=10;group_frame(&u,arrow(CP_KEY_LEFT),&selected,0);CHECK(u.focus==10&&selected==3);
+ cp_state_stats before=cp_ui_state_stats(&u);for(int i=0;i<30;i++)group_frame(&u,(cp_input){0},&selected,0);cp_state_stats after=cp_ui_state_stats(&u);CHECK(before.allocations==after.allocations);CHECK(!u.failed);cp_ui_dispose(&u);
+}
+static void scopes(void){cp_ui u;cp_ui_init(&u,NULL,NULL);int selected=1,other=4;uint64_t ids[2];for(int frame=0;frame<3;frame++){begin(&u,frame==2?arrow(CP_KEY_RIGHT):(cp_input){0},.016f);for(int i=0;i<2;i++){cp_key_begin(&u,(uint64_t)i+500);ids[i]=cp_ui_id(&u,12);cp_radio(&u,12,(cp_rect){0,(float)i*40,150,30},"Scoped",&selected,i+1);cp_key_end(&u);}cp_radio(&u,14,(cp_rect){170,0,150,30},"Separate",&other,4);cp_ui_end(&u);if(frame==1)u.focus=ids[0];}CHECK(selected==2&&u.focus==ids[1]&&other==4);cp_ui_dispose(&u);}
+static uint64_t hash_pixels(void){uint64_t h=14695981039346656037ull;for(int i=0;i<320*240;i++)h=(h^pixels[i])*1099511628211ull;return h;}
+static void switch_paint(void){cp_ui u;cp_ui_init(&u,NULL,NULL);u.theme.motion=0;bool on=false;begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.016f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);CHECK(pixels[40*320+60]==u.theme.background);CHECK(pixels[40*320+28]==0xffffffff);CHECK(pixels[40*320+40]!=0xffffffff);
+ begin(&u,(cp_input){.mouse_x=30,.mouse_y=40,.pressed=true,.down=true},.016f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);CHECK(pixels[40*320+40]==0xffffffff);CHECK(!on);
+ begin(&u,(cp_input){.mouse_x=30,.mouse_y=40,.released=true},.016f);CHECK(cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on)&&on);cp_ui_end(&u);cp_access_node node;CHECK(cp_access_find(&u,1,&node)&&node.role==CP_ACCESS_SWITCH&&(node.flags&CP_ACCESS_CHECKED));
+ cp_ui_dispose(&u);cp_ui_init(&u,NULL,NULL);u.theme.motion=.2f;on=false;begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.016f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);uint64_t off=hash_pixels();on=true;begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.02f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);uint64_t moving=hash_pixels();CHECK(u.repaint&&moving!=off);for(int i=0;i<30;i++){begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.02f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);}CHECK(hash_pixels()!=moving&&!u.repaint);u.theme.motion=0;on=false;begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.02f);cp_switch(&u,1,(cp_rect){20,20,180,40},"",&on);cp_ui_end(&u);CHECK(hash_pixels()==off&&!u.repaint);cp_ui_dispose(&u);
+}
+static void radio_paint(void){cp_ui u;cp_ui_init(&u,NULL,NULL);u.theme.motion=0;u.theme.font_size=22;int selected=1;begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.016f);cp_radio(&u,1,(cp_rect){20,20,180,40},"",&selected,1);cp_ui_end(&u);CHECK(pixels[40*320+32]==u.theme.accent_foreground);CHECK(pixels[40*320+43]!=u.theme.background);CHECK(pixels[40*320+45]==u.theme.background);cp_ui_dispose(&u);}
+static void disabled_visuals(void){cp_ui u;cp_ui_init(&u,NULL,NULL);u.theme.motion=0;u.theme.background=0xff000000;u.theme.accent=0xffffffff;u.theme.accent_foreground=0xff000000;u.theme.disabled_opacity=.5f;int selected=1;bool on=true;
+ begin(&u,(cp_input){.access_invoke=1},.016f);cp_ui_set_enabled(&u,false);CHECK(!cp_radio(&u,1,(cp_rect){20,20,180,40},"",&selected,0)&&selected==1);cp_ui_end(&u);cp_access_node n;CHECK(cp_access_find(&u,1,&n)&&(n.flags&CP_ACCESS_DISABLED));
+ begin(&u,(cp_input){.mouse_x=-100,.mouse_y=-100},.016f);cp_ui_set_enabled(&u,false);cp_radio(&u,1,(cp_rect){20,20,180,40},"",&selected,1);cp_ui_end(&u);CHECK((pixels[40*320+22]&0xffffff)==0x808080);CHECK((pixels[40*320+28]&0xffffff)==0); /* black dot over white fill remains black after group opacity */
+ begin(&u,(cp_input){.access_invoke=2},.016f);cp_ui_set_enabled(&u,false);CHECK(!cp_switch(&u,2,(cp_rect){20,80,180,40},"",&on)&&on);cp_ui_end(&u);CHECK((pixels[100*320+23]&0xffffff)==0x808080);CHECK((pixels[100*320+46]&0xffffff)==0);CHECK(!u.failed);cp_ui_dispose(&u);}
+static void initial_fade(void){cp_ui u;cp_ui_init(&u,NULL,NULL);u.theme.motion=.2f;begin(&u,(cp_input){0},.02f);float first=cp_control_fade(&u,777,true);CHECK(first>0&&first<1&&u.repaint);cp_ui_end(&u);begin(&u,(cp_input){0},.02f);float second=cp_control_fade(&u,777,true);CHECK(second>first&&second<1);cp_ui_end(&u);for(int i=0;i<30;i++){begin(&u,(cp_input){0},.02f);cp_control_fade(&u,777,true);cp_ui_end(&u);}begin(&u,(cp_input){0},.02f);CHECK(cp_control_fade(&u,777,true)==1);cp_ui_end(&u);begin(&u,(cp_input){0},.02f);float back=cp_control_fade(&u,777,false);CHECK(back>0&&back<1);cp_ui_end(&u);u.theme.motion=0;begin(&u,(cp_input){0},.02f);CHECK(cp_control_fade(&u,777,false)==0);cp_ui_end(&u);cp_ui_dispose(&u);}
+int main(void){cp_canvas_init(&canvas,pixels,320,240,320,1);navigation();scopes();switch_paint();radio_paint();disabled_visuals();initial_fade();printf("radio/switch checks=%d failures=%d\n",checks,failures);return failures?1:0;}

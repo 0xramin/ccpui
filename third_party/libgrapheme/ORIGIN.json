@@ -1,0 +1,9 @@
+{
+  "name": "libgrapheme",
+  "version": "3.0.0",
+  "unicode": "17.0.0",
+  "url": "https://dl.suckless.org/libgrapheme/libgrapheme-3.0.0.tar.gz",
+  "archive_sha256": "32585af73dda62fbcc0fed14f199aa1bc988ad01dad0bfbd06cf175d9cf3d68c",
+  "changes": "No algorithm/source changes. Pre-generated C tables bundled for compiler-independent offline builds.",
+  "license": "ISC; Unicode data license in unicode/LICENSE"
+}

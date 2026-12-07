@@ -1,0 +1,8 @@
+execute_process(COMMAND "${EXECUTABLE}" "${OUTPUT}" RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Transparent reference program failed: ${result}")
+endif()
+file(SHA256 "${OUTPUT}" actual)
+if(NOT actual STREQUAL EXPECTED)
+  message(FATAL_ERROR "Transparent pixels differ: ${actual}")
+endif()

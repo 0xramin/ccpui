@@ -1,0 +1,46 @@
+Area,Status,Notes
+Standalone C11 build,implemented,No Rust source or Rust linkage
+Persistent local state,implemented,Stable aligned ID-scoped entries; init/drop; pruning; no allocation after stable warmup
+Unicode boundaries,implemented,Vendored C libgrapheme3.0.0 and libunibreak8.0; Unicode17 fixtures 766 grapheme + 1944 word + 19338 strict line records
+Opaque/translucent rectangle,implemented,CPUI integer alpha blend adaptation
+Rounded rectangle,implemented,Per-corner radii and integer physical bounds
+Nested canvas clipping,implemented,Caller restores returned clip token
+Line/circle,partial,Capsule distance rasterization; no CPUI compound stroke cache
+RGBA bitmap compositing,partial,Nearest-neighbor RGBA8; Windows WIC PNG/JPEG decode; recorded image data copied
+Compound line/circle/arc stroke,partial,Compound alpha-safe raster tested against all original icons; optimized masks/spans pending
+Convex polygons,implemented,Four-scanline antialiasing matched original shape reference
+Shadows/corner trimming,implemented,Matched original shape references at two scales
+Blur/wallpaper/capture layers,partial,Capture/tinted restore/scale/group opacity; single-callback transparent layers match original reference; box-pass backdrop/layer blur implemented; four wallpaper fits with original pixel parity at scales 1/1.5/2
+Worker pool/parallel render,partial,Windows thread-pool bands; built-in primitives and glyph masks parallel; unknown custom callbacks stay serial; original scheduling parity pending
+Damage/cache/occlusion/scroll-copy,partial,Automatic retained commands; adaptive disjoint damage tiles; bounded shared worker pool and opaque occlusion; primitives/native text integrated; guarded isolated scroll reuse with exposed/changed patches; readback and unsafe groups use fallback; scene-wide32MiBbudget
+Win32 window/presentation,partial,Public multi-window open/close/destroy/message pump; independent state/DIB/cache; generation-checked cross-thread wake; title/show/minimize/maximize; full upstream options pending
+DPI/resize,implemented,Per-monitor DPI and DIB replacement
+Native text shaping,partial,CPU DirectWrite with Uniscribe/GDI fallback; shaping/measurement/caret/hit/selection/bidi and private fonts tested; not exact swash metrics
+Font/glyph/layout cache,partial,128 shaping runs; 524288 UTF8-byte/UTF16-unit budget; 8 MiB glyph masks; native family/weight/italic and alpha/offscreen text; private in-memory font resources; CPU DirectWrite COLR0 and bitmap glyphs; PNG/JPEG/TIFF sbix real-font tests; raw PBGRA unverified
+Mouse/keyboard/committed UTF-8 input,partial,Shortcuts; committed UTF8; IME preedit/candidate placement; pointer capture cancellation; lossless native key/text batches and reentrant FIFO; keymap overrides and scoped text-key claims; right-button/click counts/horizontal wheel/leave/cancel tested; native injected touch verified; complete keyboard-layout parity unverified
+Single-line editing,partial,Graphemes/words; selection; native visual bidi caret; hit testing; clipboard shortcuts; 64-snapshot undo/redo; clear/reveal/icons/autofocus/scalar length limits; word/all click selection; password values stay out of accessibility; full editor parity pending
+Multiline editing,partial,Unicode17 wrapping; vertical/horizontal scrolling; keyboard/mouse selection; IME preedit; native bidi movement; full editor parity pending
+Button/checkbox/slider/progress,partial,Basic new C controls; six button variants/sizes/icons/loading; scoped styling and stateful motion; full widget parity pending
+Rows/columns/flex/grid,partial,Explicit box tree with sizing/wrapping/placement; basic upstream fixtures match; full integration/parity pending
+Theme/easing,partial,All 42 original tokens; five gray palettes; accent/font/text scale/radius/compact transforms; 114 upstream cases 2160 checks; packed colors; scoped theme/font/locale/enabled/invalid settings; stateful theme/value/length transitions; full style parity pending
+Gregorian date core,implemented,Original arithmetic range and weekdays; exhaustive day round trips and original numerical fixtures
+Inertia core,implemented,Original release-speed/deceleration helper; scroll-widget integration pending
+Color/hash core,implemented,Original float color helpers and raw FxHash operations
+Radio/switch/range/number/color/date controls,partial,Interactive C controls; HSV/alpha; numeric stepping; date/range pickers; extended mixed/step/exact integer/range-thumb/numeric options added; full builder/style parity pending
+Table/tree/virtual list,partial,Visible callbacks for 100000 rows; table current/multiple/range selection and navigation; column alignment/resizing; row activation/context clicks; tree expansion/multiselect; full grid/style/layout parity pending
+Select/combobox/calendar,partial,Virtual selection; Unicode-lowercase query matching; Gregorian single/range calendar; complete upstream interactions pending
+Menu/dialog/popover/sheet/drawer,partial,Menu bar and 16 nested panels; dropdown/context/modal/sheet/drawer/alerts; full pointer timing/animation/automation parity pending
+Tabs/accordion/resizable/scroll,partial,Persistent C controls and keyboard; horizontal/sticky/reveal/hidden bars/nested routing; touch/drag/long-press and inertial nested scroll added; full original parity pending
+Tooltip/toast/form/validation,partial,Tooltip/toast/field validation; Rich Text with styles/Unicode wrapping/bidi runs/links/tags/shared selection; shared label-column forms; required/error/help text and focus; configurable action shortcuts; full behavior parity pending
+Icon geometry/metadata/SVG,implemented,All 297 original icons; atlas byte-identical; C tables require no Rust
+Image file decoding,partial,Windows WIC PNG/JPEG; fixtures pass; exact upstream codec parity not claimed
+Clipboard/file dialogs,partial,UTF-8 native adapters; synchronous dialogs; UI integration and interaction validation pending
+OS notifications/taskbar badges,partial,Native app-wide taskbar overlays; future-window/Explorer button replay; GDI icon lifetime tested; WinRT toast send/replace/remove/clear/history/permission/click queue; worker callers supported; live lifecycle test passed; actual user-click-through-shell validation pending
+Accessibility/UI Automation,partial,C COM Simple/Fragment/Root; Invoke/Value/RangeValue/Toggle/SelectionItem/ExpandCollapse; dialog hierarchy; UTF8 snapshots; password hidden; selection containers and set positions/levels; value/state/property events; mixed/current/sort/live/placeholder/shortcut metadata; end-to-end screen-reader behavior and complete events unverified
+Localization/Fluent/word dictionaries,partial,Five original built-in locale tables; language-tag selection; Windows preferred languages; calendar/search/dialog integration; C Fluent files/attributes/terms/parameters/selectors/arguments/references/fallback/checks; CLDR37 cardinal rules; Lookup negotiation; thread-safe Windows catalogs and native wakes; optional OS ICU dictionary breaks for four spaceless scripts; dictionary versions can differ
+Cross-platform backends,outside initial milestone,Windows is the requested first platform
+CPUI C API behavior parity,partial,Intentional new C API; behavioral parity remains incomplete
+Window options/attention,partial,Size/position/min-max limits; fullscreen restore; decoration/resizing at creation; topmost; pointer pass-through; focus/drag API; deduplicated native attention; per-pixel alpha; initial hidden/unfocused/fullscreen/position/taskbar options; RGBA icon ownership; system appearance/text scale with registry wake; remaining upstream options pending
+Native touch gestures,partial,WM_POINTER primary-finger tap/long-press/drag/cancel; nested inertial scroll; deterministic and own-window injected tests; editor/Rich draggable endpoints and edit menu; Rich/editor handles and menu tested; physical hardware unverified
+Color glyph/native text adapter,partial,Pure C DirectWrite COLR0 and color bitmap PNG/JPEG/TIFF; CPU coverage/WIC; private memory collections; bounded caches; real-font tests; exact swash metrics not claimed
+Dropped files,implemented,Unicode UTF8 and long native paths; batches and reentrant delivery; Release and ASAN checked; files not opened

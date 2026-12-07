@@ -1,0 +1,139 @@
+{
+  "scope": "C port only; CPU offscreen throughput; not presentation FPS or a CPUI comparison",
+  "runs": [
+    {
+      "scope": "C port only; CPU offscreen throughput; not presentation FPS or a CPUI comparison",
+      "width": 1600,
+      "height": 1200,
+      "frames": 300,
+      "cases": [
+        {
+          "mode": "unchanged",
+          "full_ms_per_frame": 2.438604,
+          "cached_ms_per_frame": 0.117053,
+          "speedup": 20.833,
+          "mean_executed_commands": 0.0,
+          "pixels_equal": true,
+          "mean_regions": 0.0,
+          "mean_raster_pixels": 0.0
+        },
+        {
+          "mode": "small_animation",
+          "full_ms_per_frame": 2.377578,
+          "cached_ms_per_frame": 0.117027,
+          "speedup": 20.316,
+          "mean_executed_commands": 2.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 156.12
+        },
+        {
+          "mode": "all_cards_move",
+          "full_ms_per_frame": 2.420378,
+          "cached_ms_per_frame": 0.96874,
+          "speedup": 2.498,
+          "mean_executed_commands": 1029.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 1860129.483
+        }
+      ]
+    },
+    {
+      "scope": "C port only; CPU offscreen throughput; not presentation FPS or a CPUI comparison",
+      "width": 1600,
+      "height": 1200,
+      "frames": 300,
+      "cases": [
+        {
+          "mode": "unchanged",
+          "full_ms_per_frame": 2.42756,
+          "cached_ms_per_frame": 0.13094,
+          "speedup": 18.54,
+          "mean_executed_commands": 0.0,
+          "pixels_equal": true,
+          "mean_regions": 0.0,
+          "mean_raster_pixels": 0.0
+        },
+        {
+          "mode": "small_animation",
+          "full_ms_per_frame": 3.969756,
+          "cached_ms_per_frame": 0.149624,
+          "speedup": 26.532,
+          "mean_executed_commands": 2.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 156.12
+        },
+        {
+          "mode": "all_cards_move",
+          "full_ms_per_frame": 3.378961,
+          "cached_ms_per_frame": 1.528497,
+          "speedup": 2.211,
+          "mean_executed_commands": 1029.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 1860129.483
+        }
+      ]
+    },
+    {
+      "scope": "C port only; CPU offscreen throughput; not presentation FPS or a CPUI comparison",
+      "width": 1600,
+      "height": 1200,
+      "frames": 300,
+      "cases": [
+        {
+          "mode": "unchanged",
+          "full_ms_per_frame": 3.674791,
+          "cached_ms_per_frame": 0.120183,
+          "speedup": 30.577,
+          "mean_executed_commands": 0.0,
+          "pixels_equal": true,
+          "mean_regions": 0.0,
+          "mean_raster_pixels": 0.0
+        },
+        {
+          "mode": "small_animation",
+          "full_ms_per_frame": 2.477668,
+          "cached_ms_per_frame": 0.134409,
+          "speedup": 18.434,
+          "mean_executed_commands": 2.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 156.12
+        },
+        {
+          "mode": "all_cards_move",
+          "full_ms_per_frame": 3.159955,
+          "cached_ms_per_frame": 1.442113,
+          "speedup": 2.191,
+          "mean_executed_commands": 1029.0,
+          "pixels_equal": true,
+          "mean_regions": 1.0,
+          "mean_raster_pixels": 1860129.483
+        }
+      ]
+    }
+  ],
+  "medians": [
+    {
+      "mode": "unchanged",
+      "direct_ms": 2.438604,
+      "cached_ms": 0.120183,
+      "ratio": 20.29075659619081
+    },
+    {
+      "mode": "small_animation",
+      "direct_ms": 2.477668,
+      "cached_ms": 0.134409,
+      "ratio": 18.433795355965746
+    },
+    {
+      "mode": "all_cards_move",
+      "direct_ms": 3.159955,
+      "cached_ms": 1.442113,
+      "ratio": 2.191197915835999
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "libunibreak",
+  "tag": "libunibreak_8_0",
+  "unicode": "17.0.0",
+  "url": "https://github.com/adah1972/libunibreak",
+  "archive_sha256": "35f1008184c13de55793fa292b62a0c10739f1294f401a3b6a772edc145a4b3b",
+  "changes": "none",
+  "license": "zlib/libpng; Unicode data attribution in source tables"
+}

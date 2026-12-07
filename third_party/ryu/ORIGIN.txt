@@ -1,0 +1,2 @@
+Ryu C double-to-shortest conversion. https://github.com/ulfjack/ryu
+Fetched 2026-12-05. Apache-2.0 chosen; no Rust source is compiled.

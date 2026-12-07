@@ -1,0 +1,3 @@
+Official Project Fluent syntax fixtures; expected Message/Term/Junk counts read from repository JSON AST.
+https://github.com/projectfluent/fluent/tree/master/test/fixtures
+Revision: 3dbb402ed5af6b64f5c09faeb067acff127a0f34
