@@ -27,14 +27,10 @@ Link the `c_port` CMake target for its transitive dependencies. See [README.txt]
 - Windows windows/input/IME, touch and inertia, file drops, private fonts, DirectWrite color glyphs, and native accessibility.
 - Stateful controls, tables, forms, menus, Unicode editing, Rich Text, localization, and Fluent formatting.
 - A bounded, guarded scroll cache that reuses proven unchanged pixels and redraws changed or exposed regions.
-- Source tests, reference fixtures, licenses, and validation reports. Native tests use their own windows; physical touch hardware and complete screen-reader interaction are not verified.
+- Source tests, reference fixtures, and third-party licenses. Native tests use their own windows; physical touch hardware and complete screen-reader interaction are not verified.
 
-The latest validation covers 45 CTest targets in Release and AddressSanitizer. Detailed results are under [validation](validation); source parity status is in [STATUS.csv](STATUS.csv). Benchmark numbers apply only to their documented workloads and pinned reference version.
-
-Optional Rust source under `validation` is a development reference, not an application dependency or part of the CMake build.
+The validation suite covers 49 CTest targets using reference fixtures under [validation](validation); source parity status is in [STATUS.csv](STATUS.csv). Benchmark numbers apply only to their documented workloads and pinned reference version.
 
 ## License and origin
 
 Derived from [DEEIX-AI/CPUI](https://github.com/DEEIX-AI/cpui), under Apache-2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE), and the vendored third-party license files. This project is independent and is not endorsed by upstream CPUI.
-
-Historical benchmark reports in `validation` predate the final upright-text correction. They retain their original scope and are not a final performance claim for this repository snapshot. Current correctness results are recorded in `validation/verification.json`.

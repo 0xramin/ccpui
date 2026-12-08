@@ -1,7 +1,0 @@
-{
-  "upstream_revision": "f4a1586cfb76d04543f7b0e1c56543852edfc572",
-  "source": "crates/cpui-notify/src/toast.rs",
-  "cases": 256,
-  "fields": "UTF-8 values encoded as hex; empty text = -; absent body = ~",
-  "serialization_note": "Original helper initially emitted empty tag columns and used - for absent bodies; only TSV serialization was normalized. The source helper now emits normalized fields directly."
-}
