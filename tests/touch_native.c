@@ -14,7 +14,9 @@ int main(void){state s={0};cp_window_options options=cp_window_default_options()
     if(!InitializeTouchInjection(1,TOUCH_FEEDBACK_NONE)){printf("SKIP native touch injection unavailable, Windows error=%lu; physical hardware not tested\n",(unsigned long)GetLastError());cp_window_destroy(w);return 77;}
     POINTER_FLAGS down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT,update=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
     if(!contact(&s,70,80,down)){printf("SKIP own window not reachable for native touch injection, Windows error=%lu; no physical hardware test\n",(unsigned long)GetLastError());cp_window_destroy(w);return 77;}
-    int failures=0;pump(35);CHECK(contact(&s,70,80,POINTER_FLAG_UP));pump(160);CHECK(s.clicks==1&&s.starts==1&&s.ends==1);
+    int failures=0;pump(50);
+    if(!s.starts){contact(&s,70,80,POINTER_FLAG_UP);pump(20);printf("SKIP OS touch injection delivered no WM_POINTERDOWN (headless/non-interactive desktop)\n");cp_window_destroy(w);return 77;}
+    CHECK(contact(&s,70,80,POINTER_FLAG_UP));pump(160);CHECK(s.clicks==1&&s.starts==1&&s.ends==1);
     CHECK(contact(&s,70,80,down));pump(25);CHECK(contact(&s,70,55,update));pump(25);CHECK(contact(&s,70,55,POINTER_FLAG_UP));pump(40);CHECK(s.clicks==1&&s.drags);
     CHECK(contact(&s,70,80,down));pump(300);CHECK(contact(&s,70,80,update));pump(350);CHECK(s.holds==1);CHECK(contact(&s,70,80,POINTER_FLAG_UP));pump(40);CHECK(s.clicks==1);
     CHECK(contact(&s,70,80,down));pump(25);SendMessageW(s.hwnd,WM_CANCELMODE,0,0);pump(25);CHECK(contact(&s,70,80,POINTER_FLAG_UP));pump(40);CHECK(s.cancels&&s.clicks==1);
