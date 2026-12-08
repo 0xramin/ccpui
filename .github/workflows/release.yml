@@ -1,0 +1,69 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (used for manual dispatch)
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package Release Artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { '${{ inputs.tag }}' }
+          New-Item -ItemType Directory -Force -Path dist/stage/bin, dist/stage/lib, dist/stage/include | Out-Null
+          Copy-Item build/Release/c_port_gallery.exe, build/Release/c_port_demo.exe dist/stage/bin/
+          Copy-Item build/Release/c_port.lib, build/Release/c_port_unicode.lib dist/stage/lib/
+          Copy-Item include/*.h dist/stage/include/
+          Copy-Item LICENSE, NOTICE, README.md, README.txt dist/stage/
+
+          $zipName = "ccpui-$tag-windows-x64.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path dist/stage/* -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_ZIP=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          gh release view "$env:RELEASE_TAG" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+          if ($exists) {
+            gh release upload "$env:RELEASE_TAG" "$env:RELEASE_ZIP" "dist/SHA256SUMS.txt" --clobber
+          } else {
+            gh release create "$env:RELEASE_TAG" "$env:RELEASE_ZIP" "dist/SHA256SUMS.txt" --title "CCPUI $env:RELEASE_TAG" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
