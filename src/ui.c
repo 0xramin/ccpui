@@ -11,6 +11,7 @@
 #include "c_port_touch.h"
 #include "edit_touch.h"
 #include "menu_internal.h"
+#include "control_visual.h"
 #include <math.h>
 #include <string.h>
 static void box(cp_ui *,uint64_t,cp_rect);
@@ -49,10 +50,12 @@ bool cp_set_locale(cp_ui *u,const cp_locale *locale){
 }
 void cp_scroll_dispose(cp_ui *);
 void cp_scroll_finish(cp_ui *);
-void cp_ui_dispose(cp_ui *u){if(u){cp_ui_translations(u,NULL);cp_word_break_dispose(u);cp_scroll_dispose(u);cp_edit_touch_dispose(u);cp_state_dispose(u);cp_access_dispose(u);cp_actions_dispose(u);memset(u,0,sizeof *u);}}
+void cp_ui_boxes_dispose(cp_ui *);
+void cp_ui_dispose(cp_ui *u){if(u){cp_ui_translations(u,NULL);cp_word_break_dispose(u);cp_scroll_dispose(u);cp_edit_touch_dispose(u);cp_ui_boxes_dispose(u);cp_state_dispose(u);cp_access_dispose(u);cp_actions_dispose(u);memset(u,0,sizeof *u);}}
 void cp_ui_begin(cp_ui *u,cp_canvas *c,const cp_input *in,float time,float dt){
     u->canvas=c;u->input=in?*in:(cp_input){0};u->time=time;u->dt=dt;u->depth=0;u->input_used=false;
-    u->frame++;u->scope_depth=0;u->scope=0;u->disabled=false;u->failed=false;u->repaint=false;u->focus_seen=false;u->modal_seen=false;u->popup_scope=0;
+    u->frame++;u->scope_depth=0;u->scope=0;u->disabled=false;u->failed=false;u->repaint=false;u->focus_seen=false;u->modal_seen=false;u->focus_claimed=false;u->popup_scope=0;
+    u->blur_this=u->blur_next;u->blur_next=0;u->focused_prev=u->focused_this;u->focused_this=0;
     u->wake_after=INFINITY;
     u->ime_active=false;u->invalid=false;u->cursor=CP_CURSOR_ARROW;
     cp_translations_update(u);
@@ -61,6 +64,7 @@ void cp_ui_begin(cp_ui *u,cp_canvas *c,const cp_input *in,float time,float dt){
     cp_scroll_prepare(u);
     u->last_item=0;u->first_focus=0;u->focus_next=false;
     if(u->input.tab){
+        u->focus_visible=true;
         if(u->input.shift)u->focus=u->previous_focus?u->previous_focus:u->last_focus;
         else u->focus_next=true;
     }
@@ -68,6 +72,7 @@ void cp_ui_begin(cp_ui *u,cp_canvas *c,const cp_input *in,float time,float dt){
 }
 void cp_ui_end(cp_ui *u){
     while(u->depth)cp_layout_end(u);
+    if(u->input.pressed&&!u->focus_claimed&&!u->input_used){u->focus=0;u->focus_visible=false;u->repaint=true;}
     if(u->focus&&!u->focus_seen&&!u->focus_next)u->focus=0;
     if(u->focus_next)u->focus=u->first_focus;
     if(u->input.released)u->active=0;
@@ -78,6 +83,10 @@ void cp_ui_end(cp_ui *u){
     cp_scroll_finish(u);
     cp_state_prune(u);
     cp_access_finish(u);
+}
+void cp_ui_clear_focus(cp_ui *u){
+    if(!u||(u->modal_id&&u->popup_scope!=u->modal_id))return;
+    if(u->focus||u->focus_next){u->focus=0;u->focus_next=false;u->focus_visible=false;u->ime_active=false;u->repaint=true;}
 }
 bool cp_layout_begin(cp_ui *u,cp_rect r,bool horizontal,float gap,bool clip){
     if(u->depth>=32||!isfinite(gap)||!isfinite(r.x)||!isfinite(r.y)||!isfinite(r.w)||!isfinite(r.h)||r.w<0||r.h<0)return false;
@@ -101,7 +110,7 @@ bool cp_set_font(cp_ui *u,const char *family,int weight,bool italic){
     if(n>=sizeof u->font.family||!cp_utf8_valid(family,n))return false;cp_font_desc font={0};memcpy(font.family,family,n+1);font.weight=weight;font.italic=italic;
     if(u->font_backend&&!u->font_backend(u->text_user,&font))return false;u->font=font;return true;
 }
-void cp_set_cursor(cp_ui *u,cp_cursor cursor){if(u&&cursor>=CP_CURSOR_ARROW&&cursor<=CP_CURSOR_WAIT)u->cursor=cursor;}
+void cp_set_cursor(cp_ui *u,cp_cursor cursor){if(u&&cursor>=CP_CURSOR_ARROW&&cursor<=CP_CURSOR_GRABBING)u->cursor=cursor;}
 static bool register_item(cp_ui *u,uint64_t id){
     if(!id)return false;
     if(!u->first_focus)u->first_focus=id;
@@ -117,28 +126,36 @@ static bool hover(cp_ui *u,cp_rect r){
 static bool interact(cp_ui *u,uint64_t id,cp_rect r,bool tabstop){
     if(u->disabled||(u->modal_id&&u->popup_scope!=u->modal_id))return false;
     if(!id)return false;if(tabstop){if(!register_item(u,id))return false;}else if(u->focus==id)u->focus_seen=true;
-    bool hot=hover(u,r);if(hot)u->cursor=CP_CURSOR_POINTER;
-    if(u->input.access_focus==id){u->focus=id;u->focus_seen=true;}
-    if(hot&&u->input.pressed&&!u->input_used){u->active=id;u->focus=id;u->focus_seen=true;u->input_used=true;}
+    bool hot=hover(u,r);
+    if(u->input.access_focus==id){u->focus=id;u->focus_seen=true;u->focus_visible=true;u->focus_claimed=true;}
+    if(u->input.access_invoke==id)u->focus_claimed=true;
+    if(hot&&u->input.pressed&&!u->input_used){u->active=id;u->focus=id;u->focus_seen=true;u->focus_visible=false;u->focus_claimed=true;u->input_used=true;}
     bool clicked=(u->active==id&&u->input.released&&hot&&!u->input.cancel)||(u->focus==id&&u->input.activate)||u->input.access_invoke==id;
-    if(clicked||(u->focus==id&&(u->input.left||u->input.right||u->input.up||u->input.down_key||u->input.home||u->input.end)))u->repaint=true;
+    bool nav=(u->focus==id&&(u->input.left||u->input.right||u->input.up||u->input.down_key||u->input.home||u->input.end||u->input.activate));
+    if(nav)u->focus_visible=true;
+    if(clicked||nav)u->repaint=true;
     return clicked;
 }
 static cp_response respond(cp_ui *u,uint64_t key,cp_rect r,bool tabstop){
     uint64_t id=cp_ui_id(u,key);bool clicked=interact(u,id,r,tabstop),hot=hover(u,r);
     bool eligible=!u->disabled&&(!u->modal_id||u->popup_scope==u->modal_id);
+    bool focused=eligible&&u->focus==id;
+    if(focused){if(u->focused_this&&u->focused_this!=id)u->blur_next=u->focused_this;u->focused_this=id;}
+    bool lost_focus=!focused&&(u->focused_prev==id||u->blur_this==id);
+    bool released=eligible&&u->active==id&&u->input.released&&!u->input.cancel;
     cp_access_put_resolved(u,(cp_access_node){id,u->popup_scope,CP_ACCESS_CUSTOM,r,"","",0,0,0,u->disabled?CP_ACCESS_DISABLED:0});
-    return (cp_response){id,r,hot&&!u->input.touch,eligible&&((u->active==id&&u->input.down)||(hot&&u->input.touch_visual_pressed)),clicked,eligible&&u->focus==id};
+    return (cp_response){id,r,hot&&!u->input.touch,eligible&&((u->active==id&&u->input.down)||(hot&&u->input.touch_visual_pressed)),clicked,focused,lost_focus,released};
 }
 cp_response cp_respond(cp_ui *u,uint64_t key,cp_rect r){return respond(u,key,r,true);}
+cp_response cp_respond_ex(cp_ui *u,uint64_t key,cp_rect r,bool tab_stop){return respond(u,key,r,tab_stop);}
 cp_response cp_respond_menu(cp_ui *u,uint64_t key,cp_rect r){return respond(u,key,r,false);}
 bool cp_hit(cp_ui *u,cp_rect r){return hover(u,r);}
 void cp_control_box(cp_ui *u,cp_response response,cp_rect r){box(u,response.id,r);}
 static void box(cp_ui *u,uint64_t id,cp_rect r){
-    cp_theme t=u->theme;if(u->invalid)t.border=t.accent=cp_tone_color(u,CP_DANGER);
-    cp_rounded(u->canvas,r,t.radius,u->focus==id?t.accent:t.border);
-    cp_rect inside={r.x+1,r.y+1,r.w-2,r.h-2};
-    cp_rounded(u->canvas,inside,t.radius-1,hover(u,r)?t.hover:t.surface);
+    float hov=cp_control_fade(u,cp_id_u64(id,UINT64_C(0x626f78686f76)),hover(u,r));
+    bool foc=u->focus==id&&(!u->modal_id||u->popup_scope==u->modal_id);
+    float ring=cp_control_fade(u,cp_id_u64(id,UINT64_C(0x626f7872696e67)),foc);
+    cp_field_frame(u,u->canvas,r,hov,foc?1.0f:0.0f,ring,u->invalid);
 }
 bool cp_button(cp_ui *u,uint64_t id,cp_rect r,const char *label){return cp_button_ex(u,id,r,label,(cp_button_options){0});}
 bool cp_checkbox(cp_ui *u,uint64_t id,cp_rect r,const char *label,bool *value){return cp_checkbox_ex(u,id,r,label,value,(cp_checkbox_options){0});}

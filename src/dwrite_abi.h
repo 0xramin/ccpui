@@ -15,6 +15,8 @@ typedef struct {const WCHAR *localeName,*string;UINT32 stringLength;const UINT16
 typedef struct {float r,g,b,a;} dw_color;
 typedef struct {dw_glyph_run glyphRun;dw_glyph_description *glyphRunDescription;float baselineOriginX,baselineOriginY;dw_color runColor;UINT16 paletteIndex;} dw_color_run;
 typedef struct {float left,top,width,widthIncludingTrailingWhitespace,height,layoutWidth,layoutHeight;UINT32 maxBidiReorderingDepth,lineCount;} dw_metrics;
+typedef struct {UINT32 length,trailingWhitespaceLength,newlineLength;FLOAT height,baseline;BOOL isTrimmed;} dw_line_metrics;
+typedef struct {UINT16 designUnitsPerEm,ascent,descent;INT16 lineGap;UINT16 capHeight,xHeight;INT16 underlinePosition;UINT16 underlineThickness;INT16 strikethroughPosition;UINT16 strikethroughThickness;} dw_font_metrics;
 typedef struct {FLOAT left,top,right,bottom;} dw_overhang;
 typedef struct {UINT32 textPosition,length;FLOAT left,top,width,height;UINT32 bidiLevel;BOOL isText,isTrimmed;} dw_hit;
 typedef struct dw_factory dw_factory;
@@ -29,7 +31,7 @@ typedef struct {const dw_unknown_vtable *v;} dw_unknown;
 static void dw_release(void *object){if(object)((dw_unknown *)object)->v->Release(object);}
 typedef struct {
     DW_UNKNOWN;
-    DW_UNUSED(slot3,1);
+    HRESULT (STDMETHODCALLTYPE *GetSystemFontCollection)(void *,void **,BOOL);
     HRESULT (STDMETHODCALLTYPE *CreateCustomFontCollection)(void *,void *,const void *,UINT32,void **);
     HRESULT (STDMETHODCALLTYPE *RegisterFontCollectionLoader)(void *,void *);
     HRESULT (STDMETHODCALLTYPE *UnregisterFontCollectionLoader)(void *,void *);
@@ -68,7 +70,7 @@ typedef struct {
     HRESULT (STDMETHODCALLTYPE *SetMaxHeight)(void *,FLOAT);
     DW_UNUSED(slot30_57,28);
     HRESULT (STDMETHODCALLTYPE *Draw)(void *,void *,dw_renderer *,FLOAT,FLOAT);
-    DW_UNUSED(slot59,1);
+    HRESULT (STDMETHODCALLTYPE *GetLineMetrics)(void *,dw_line_metrics *,UINT32,UINT32 *);
     HRESULT (STDMETHODCALLTYPE *GetMetrics)(void *,dw_metrics *);
     HRESULT (STDMETHODCALLTYPE *GetOverhangMetrics)(void *,dw_overhang *);
     DW_UNUSED(slot62_63,2);
@@ -77,6 +79,10 @@ typedef struct {
     HRESULT (STDMETHODCALLTYPE *HitTestTextRange)(void *,UINT32,UINT32,FLOAT,FLOAT,dw_hit *,UINT32,UINT32 *);
 } dw_layout_vtable;
 struct dw_layout {const dw_layout_vtable *v;};
+_Static_assert(offsetof(dw_layout_vtable,GetLineMetrics)/sizeof(void *)==59,"DirectWrite TextLayout GetLineMetrics slot");
+typedef struct {DW_UNKNOWN;DW_UNUSED(slot3_7,5);void (STDMETHODCALLTYPE *GetMetrics)(void *,dw_font_metrics *);} dw_face_vtable;
+typedef struct {const dw_face_vtable *v;} dw_face;
+_Static_assert(offsetof(dw_face_vtable,GetMetrics)/sizeof(void *)==8,"DirectWrite FontFace GetMetrics slot");
 typedef struct {DW_UNKNOWN;HRESULT (STDMETHODCALLTYPE *CreateFontFromLOGFONT)(void *,const LOGFONTW *,void **);DW_UNUSED(slot4_6,3);HRESULT (STDMETHODCALLTYPE *CreateBitmapRenderTarget)(void *,HDC,UINT32,UINT32,dw_bitmap **);} dw_gdi_vtable;
 struct dw_gdi {const dw_gdi_vtable *v;};
 typedef struct {
@@ -124,8 +130,17 @@ typedef struct {DW_UNKNOWN;HRESULT (STDMETHODCALLTYPE *CreateEnumeratorFromKey)(
 typedef struct {const dw_collection_loader_vtable *v;} dw_collection_loader;
 typedef struct {DW_UNKNOWN;HRESULT (STDMETHODCALLTYPE *MoveNext)(void *,BOOL *);HRESULT (STDMETHODCALLTYPE *GetCurrentFontFile)(void *,void **);} dw_files_vtable;
 typedef struct {const dw_files_vtable *v;} dw_files;
-typedef struct {DW_UNKNOWN;DW_UNUSED(slot3_4,2);HRESULT (STDMETHODCALLTYPE *FindFamilyName)(void *,const WCHAR *,UINT32 *,BOOL *);} dw_collection_vtable;
+typedef struct {DW_UNKNOWN;HRESULT (STDMETHODCALLTYPE *GetFontFamily)(void *,void **);UINT32 (STDMETHODCALLTYPE *GetWeight)(void *);} dw_font_vtable;
+typedef struct {const dw_font_vtable *v;} dw_font;
+typedef struct {DW_UNKNOWN;DW_UNUSED(list_slots,3);HRESULT (STDMETHODCALLTYPE *GetFamilyNames)(void *,void **);HRESULT (STDMETHODCALLTYPE *GetFirstMatchingFont)(void *,UINT32,UINT32,UINT32,dw_font **);} dw_font_family_vtable;
+typedef struct {const dw_font_family_vtable *v;} dw_font_family;
+typedef struct {DW_UNKNOWN;UINT32 (STDMETHODCALLTYPE *GetFontFamilyCount)(void *);HRESULT (STDMETHODCALLTYPE *GetFontFamily)(void *,UINT32,dw_font_family **);HRESULT (STDMETHODCALLTYPE *FindFamilyName)(void *,const WCHAR *,UINT32 *,BOOL *);} dw_collection_vtable;
 typedef struct {const dw_collection_vtable *v;} dw_collection;
+_Static_assert(offsetof(dw_factory_vtable,GetSystemFontCollection)/sizeof(void *)==3,"DirectWrite factory system font collection slot");
+_Static_assert(offsetof(dw_collection_vtable,GetFontFamily)/sizeof(void *)==4,"DirectWrite font collection family slot");
+_Static_assert(offsetof(dw_collection_vtable,FindFamilyName)/sizeof(void *)==5,"DirectWrite font collection find family slot");
+_Static_assert(offsetof(dw_font_family_vtable,GetFirstMatchingFont)/sizeof(void *)==7,"DirectWrite font family match slot");
+_Static_assert(offsetof(dw_font_vtable,GetWeight)/sizeof(void *)==4,"DirectWrite font get weight slot");
 _Static_assert(offsetof(dw_factory_vtable,CreateTextLayout)/sizeof(void *)==18,"DirectWrite factory slot");
 _Static_assert(offsetof(dw_factory_vtable,TranslateColorGlyphRun)/sizeof(void *)==28,"DirectWrite factory2 slot");
 _Static_assert(offsetof(dw_layout_vtable,Draw)/sizeof(void *)==58,"DirectWrite layout draw slot");

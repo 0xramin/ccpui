@@ -151,7 +151,7 @@ static HRESULT STDMETHODCALLTYPE runtime_id(IRawElementProviderFragment *self,SA
 }
 static HRESULT STDMETHODCALLTYPE bounds(IRawElementProviderFragment *self,struct UiaRect *out){
     if(!out)return E_POINTER;provider *p=OWNER(self,fragment);cp_access_node n;HRESULT hr=node(p,&n);if(FAILED(hr))return hr;
-    POINT origin={0};ClientToScreen(p->bridge->hwnd,&origin);float scale=p->bridge->ui->canvas->scale;
+    POINT origin={0};ClientToScreen(p->bridge->hwnd,&origin);float scale=(p->bridge->ui->canvas&&p->bridge->ui->canvas->scale>0)?p->bridge->ui->canvas->scale:1.0f;
     *out=(struct UiaRect){origin.x+n.rect.x*scale,origin.y+n.rect.y*scale,n.rect.w*scale,n.rect.h*scale};return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE embedded(IRawElementProviderFragment *self,SAFEARRAY **out){(void)self;if(!out)return E_POINTER;*out=NULL;return S_OK;}
@@ -161,7 +161,7 @@ static HRESULT STDMETHODCALLTYPE get_root(IRawElementProviderFragment *self,IRaw
 }
 static HRESULT STDMETHODCALLTYPE from_point(IRawElementProviderFragmentRoot *self,double x,double y,IRawElementProviderFragment **out){
     if(!out)return E_POINTER;*out=NULL;provider *p=OWNER(self,root);cp_access_node n;HRESULT hr=node(p,&n);if(FAILED(hr))return hr;bridge *b=p->bridge;
-    POINT origin={0};ClientToScreen(b->hwnd,&origin);double px=(x-origin.x)/b->ui->canvas->scale,py=(y-origin.y)/b->ui->canvas->scale;
+    POINT origin={0};ClientToScreen(b->hwnd,&origin);float scale=(b->ui->canvas&&b->ui->canvas->scale>0)?b->ui->canvas->scale:1.0f;double px=(x-origin.x)/scale,py=(y-origin.y)/scale;
     for(size_t i=cp_access_count(b->ui);i-->0;){cp_access_node c;cp_access_get(b->ui,i,&c);if(px>=c.rect.x&&py>=c.rect.y&&px<c.rect.x+c.rect.w&&py<c.rect.y+c.rect.h)return child(b,c.id,out);}
     return child(b,0,out);
 }
@@ -233,7 +233,7 @@ intptr_t cp_uia_getobject(void *data,uintptr_t wp,intptr_t lp){bridge *b=data;if
 bool cp_uia_root_request(intptr_t lp){return (LONG)lp==UiaRootObjectId;}
 void cp_uia_input(void *data,cp_input *input){
     bridge *b=data;if(!b||!b->count)return;action a=b->actions[0];memmove(b->actions,b->actions+1,(--b->count)*sizeof *b->actions);
-    if(a.kind==1)input->access_invoke=a.id;else if(a.kind==2)input->access_focus=a.id;else if(a.kind==5){input->access_expand=a.id;input->access_expanded=a.number!=0;}else if(a.kind==6){input->access_invoke=a.id;input->ctrl=true;}else{input->access_setvalue=a.id;input->access_numeric=a.kind==4;input->access_number=a.number;memcpy(input->access_text,a.text,sizeof a.text);}
+    if(a.kind==1)input->access_invoke=a.id;else if(a.kind==2)input->access_focus=a.id;else if(a.kind==5){input->access_expand=a.id;input->access_expanded=a.number!=0;}else if(a.kind==6){input->access_invoke=a.id;input->access_toggle=true;}else{input->access_setvalue=a.id;input->access_numeric=a.kind==4;input->access_number=a.number;memcpy(input->access_text,a.text,sizeof a.text);}
 }
 static void changed_bool(provider *p,PROPERTYID id,bool old,bool value){if(old==value)return;VARIANT a,b;VariantInit(&a);VariantInit(&b);a.vt=b.vt=VT_BOOL;a.boolVal=old?VARIANT_TRUE:VARIANT_FALSE;b.boolVal=value?VARIANT_TRUE:VARIANT_FALSE;UiaRaiseAutomationPropertyChangedEvent(&p->simple,id,a,b);}
 static void changed_number(provider *p,PROPERTYID id,double old,double value,bool integer){if(old==value)return;VARIANT a,b;VariantInit(&a);VariantInit(&b);a.vt=b.vt=integer?VT_I4:VT_R8;if(integer){a.lVal=(LONG)old;b.lVal=(LONG)value;}else{a.dblVal=old;b.dblVal=value;}UiaRaiseAutomationPropertyChangedEvent(&p->simple,id,a,b);}

@@ -31,8 +31,44 @@ typedef struct {cp_rect rect;int width,height;float opacity;} layer_command;
 static void draw_pixels(cp_canvas *canvas,cp_rect rect,const uint32_t *pixels,int width,int height,float opacity){
     float scale=canvas->scale;int x0=(int)roundf(rect.x*scale),y0=(int)roundf(rect.y*scale),x1=(int)roundf((rect.x+rect.w)*scale),y1=(int)roundf((rect.y+rect.h)*scale);
     if(x1<=x0||y1<=y0)return;unsigned alpha=(unsigned)roundf(fminf(fmaxf(opacity,0),1)*255);
-    for(int y=imax(y0,canvas->clip.y0);y<imin(y1,canvas->clip.y1);y++)for(int x=imax(x0,canvas->clip.x0);x<imin(x1,canvas->clip.x1);x++){
-        size_t sx=(size_t)((int64_t)(x-x0)*width/(x1-x0)),sy=(size_t)((int64_t)(y-y0)*height/(y1-y0));uint32_t src=pixels[sy*width+sx],*dst=canvas->pixels+(size_t)y*canvas->stride+x;
+    if(!alpha)return;
+    int vx0=imax(x0,canvas->clip.x0),vy0=imax(y0,canvas->clip.y0),vx1=imin(x1,canvas->clip.x1),vy1=imin(y1,canvas->clip.y1);
+    if(vx0>=vx1||vy0>=vy1)return;
+    if(x1-x0==width&&y1-y0==height){
+        if(alpha==255){
+            for(int y=vy0;y<vy1;y++){
+                const uint32_t *srow=pixels+(size_t)(y-y0)*width;
+                uint32_t *drow=canvas->pixels+(size_t)(y-canvas->origin_y)*canvas->stride;
+                for(int x=vx0;x<vx1;x++){
+                    uint32_t src=srow[x-x0];if(!src)continue;
+                    unsigned a=src>>24;uint32_t *dst=drow+(x-canvas->origin_x);
+                    if(a==255){*dst=src|0xff000000u;continue;}
+                    uint32_t dv=*dst;unsigned da=255u-a;
+                    unsigned r=div255(((src>>16)&255u)*255u+((dv>>16)&255u)*da);
+                    unsigned g=div255(((src>>8)&255u)*255u+((dv>>8)&255u)*da);
+                    unsigned b=div255((src&255u)*255u+(dv&255u)*da);
+                    *dst=0xff000000u|((r>255u?255u:r)<<16)|((g>255u?255u:g)<<8)|(b>255u?255u:b);
+                }
+            }
+        }else{
+            for(int y=vy0;y<vy1;y++){
+                const uint32_t *srow=pixels+(size_t)(y-y0)*width;
+                uint32_t *drow=canvas->pixels+(size_t)(y-canvas->origin_y)*canvas->stride;
+                for(int x=vx0;x<vx1;x++){
+                    uint32_t src=srow[x-x0];if(!src)continue;
+                    unsigned a=div255((src>>24)*alpha),da=255u-a;
+                    uint32_t dv=drow[x-canvas->origin_x];
+                    unsigned r=div255(((src>>16)&255u)*alpha+((dv>>16)&255u)*da);
+                    unsigned g=div255(((src>>8)&255u)*alpha+((dv>>8)&255u)*da);
+                    unsigned b=div255((src&255u)*alpha+(dv&255u)*da);
+                    drow[x-canvas->origin_x]=0xff000000u|((r>255u?255u:r)<<16)|((g>255u?255u:g)<<8)|(b>255u?255u:b);
+                }
+            }
+        }
+        return;
+    }
+    for(int y=vy0;y<vy1;y++)for(int x=vx0;x<vx1;x++){
+        size_t sx=(size_t)((int64_t)(x-x0)*width/(x1-x0)),sy=(size_t)((int64_t)(y-y0)*height/(y1-y0));uint32_t src=pixels[sy*width+sx],*dst=canvas->pixels+(size_t)(y-canvas->origin_y)*canvas->stride+(size_t)(x-canvas->origin_x);
         unsigned a=div255((src>>24)*alpha);uint32_t out=0xff000000;
         for(unsigned shift=0;shift<=16;shift+=8){unsigned s=(src>>shift)&255,d=(*dst>>shift)&255;unsigned value=div255(s*alpha+d*(255-a));out|=(value>255?255:value)<<shift;}*dst=out;
     }

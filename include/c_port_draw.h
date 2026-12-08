@@ -32,8 +32,20 @@ size_t cp_icon_count(void);
 const cp_icon *cp_icon_at(size_t);
 const cp_icon *cp_icon_find(const char *name);
 bool cp_icon_draw(cp_canvas *,const cp_icon *,cp_rect,uint32_t color);
+bool cp_icon_draw_snapped(cp_canvas *,const cp_icon *,cp_rect,uint32_t color);
 /* Returns required bytes including NUL. Writes a full SVG only if capacity fits. */
 size_t cp_icon_svg(const cp_icon *,char *destination,size_t capacity);
+typedef enum {CP_GRADIENT_LINEAR,CP_GRADIENT_RADIAL} cp_gradient_kind;
+typedef struct {float offset;uint32_t color;} cp_color_stop;
+typedef struct {
+    cp_gradient_kind kind;
+    cp_point start,end;
+    const cp_color_stop *stops;
+    size_t stop_count;
+} cp_gradient;
+void cp_fill_gradient(cp_canvas *,cp_rect,const float radii[4],const cp_gradient *);
+typedef enum {CP_BORDER_SOLID,CP_BORDER_DASHED,CP_BORDER_DOTTED} cp_border_style;
+void cp_border_styled(cp_canvas *,cp_rect,const float radii[4],float width,uint32_t color,cp_border_style,float dash,float gap);
 #ifdef __cplusplus
 }
 #endif

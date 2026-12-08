@@ -43,7 +43,8 @@ bool cp_editor_redo(cp_editor *);
 bool cp_editor_reset(cp_editor *,const char *utf8);
 /* Returns required bytes including NUL, copies only when capacity fits. */
 size_t cp_editor_selection(const cp_editor *,char *,size_t capacity);
-typedef struct {bool multiline,password,readonly,wrap;const char *placeholder;bool clearable,revealable;bool has_max_length,autofocus;size_t max_length;const char *icon,*icon_end;} cp_edit_options;
+typedef struct {bool multiline,password,readonly,wrap;const char *placeholder;bool clearable,revealable;bool has_max_length,autofocus;size_t max_length;const char *icon,*icon_end;bool bare,select_all,mono;unsigned max_rows;} cp_edit_options;
+float cp_text_input_height(cp_ui *,cp_rect rect,const char *utf8,cp_edit_options);
 bool cp_text_input_ex(cp_ui *,uint64_t id,cp_rect,char *,size_t capacity,cp_edit_options);
 bool cp_textarea(cp_ui *,uint64_t id,cp_rect,char *,size_t capacity);
 bool cp_password_input(cp_ui *,uint64_t id,cp_rect,char *,size_t capacity);

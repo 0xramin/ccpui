@@ -14,14 +14,17 @@
 extern "C" {
 #endif
 typedef struct { float x,y,w,h; } cp_rect;
+typedef struct { float w,h; } cp_size;
 typedef struct { float x,y; } cp_point;
 typedef struct { int x0,y0,x1,y1; } cp_irect;
+typedef enum {CP_SIDE_LEFT,CP_SIDE_RIGHT,CP_SIDE_TOP,CP_SIDE_BOTTOM} cp_side;
 typedef struct {
     uint32_t *pixels;
     int width,height,stride;
     float scale;
     cp_irect clip;
     void *recorder; /* internal optional retained-command scene */
+    int origin_x, origin_y;
 } cp_canvas;
 /* Caller owns pixels; stride is in uint32_t units. Invalid input returns false. */
 bool cp_canvas_init(cp_canvas *,uint32_t *,int width,int height,int stride,float scale);
@@ -58,9 +61,13 @@ typedef struct {
     bool touch,touch_started,touch_ended,touch_cancelled,touch_scroll,touch_dragging,touch_long_pressed,touch_visual_pressed,touch_caught;
     uint64_t touch_id;
     float touch_start_x,touch_start_y,touch_scroll_x,touch_scroll_y;
-    bool access_numeric; /* access_setvalue carries access_number rather than access_text. */
+    bool access_numeric,access_toggle; /* access_setvalue carries access_number; access_toggle requests multi-select toggle. */
     /* Native dropped-file UTF-8 paths, borrowed until the next UI frame. */
     const char *const *dropped;size_t dropped_count;
+    float pinch;
+    float wheel_time;
+    float scroll_px_x,scroll_px_y;
+    bool middle_down,middle_pressed,middle_released;
 } cp_input;
 typedef struct cp_window cp_window;
 /* UTF-8 text backend. Return width in logical pixels; draw inside canvas clip. */
@@ -74,7 +81,7 @@ typedef cp_text_position (*cp_text_hit_side_backend)(void *,cp_canvas *,const ch
 typedef cp_text_position (*cp_text_move_side_backend)(void *,cp_canvas *,const char *,cp_text_position,int,bool,float);
 typedef size_t (*cp_text_move_backend)(void *user,cp_canvas *,const char *,size_t byte,int direction,bool word,float size);
 typedef void (*cp_text_selection_backend)(void *user,cp_canvas *,cp_rect,const char *,size_t from,size_t to,float size,uint32_t color);
-typedef enum {CP_CURSOR_ARROW,CP_CURSOR_POINTER,CP_CURSOR_TEXT,CP_CURSOR_RESIZE_H,CP_CURSOR_RESIZE_V,CP_CURSOR_MOVE,CP_CURSOR_NOT_ALLOWED,CP_CURSOR_CROSSHAIR,CP_CURSOR_WAIT} cp_cursor;
+typedef enum {CP_CURSOR_ARROW,CP_CURSOR_POINTER,CP_CURSOR_TEXT,CP_CURSOR_RESIZE_H,CP_CURSOR_RESIZE_V,CP_CURSOR_MOVE,CP_CURSOR_NOT_ALLOWED,CP_CURSOR_CROSSHAIR,CP_CURSOR_WAIT,CP_CURSOR_GRAB,CP_CURSOR_GRABBING} cp_cursor;
 typedef struct {char family[128];int weight;bool italic;} cp_font_desc;
 typedef bool (*cp_font_backend)(void *user,const cp_font_desc *);
 typedef struct {
@@ -136,7 +143,7 @@ typedef struct {
     void *state_store;
     uint64_t frame,scope,scope_stack[32],modal_id,popup_scope;
     unsigned scope_depth;
-    bool disabled,failed,repaint,focus_seen,modal_seen;
+    bool disabled,failed,repaint,focus_seen,modal_seen,focus_visible,focus_claimed;
     float wake_after;
     cp_text_caret_backend text_caret;
     cp_text_hit_backend text_hit;
@@ -154,6 +161,8 @@ typedef struct {
     void *access_store,*native_window,*native_access,*action_store,*scroll_store;
     const void *keymap;
     void *touch_edit_store;
+    void *boxes_store;
+    uint64_t focused_prev,focused_this,blur_this,blur_next;
 } cp_ui;
 cp_theme cp_dark_theme(void);
 cp_theme cp_light_theme(void);
@@ -163,6 +172,7 @@ void cp_ui_dispose(cp_ui *);
 bool cp_set_locale(cp_ui *,const cp_locale *);
 void cp_ui_begin(cp_ui *,cp_canvas *,const cp_input *,float time,float dt);
 void cp_ui_end(cp_ui *);
+void cp_ui_clear_focus(cp_ui *);
 /* Overflow of 32 layout levels returns false and does not change the stack. */
 bool cp_layout_begin(cp_ui *,cp_rect,bool horizontal,float gap,bool clip);
 void cp_layout_end(cp_ui *);
@@ -203,6 +213,8 @@ typedef struct {
     int min_width,min_height,max_width,max_height; /* logical client size; max 0 = 8192 */
     bool transparent,unfocused,skip_taskbar,hidden,fullscreen,has_position;
     float x,y; /* optional initial logical position */
+    cp_window *parent;
+    bool centered;
 } cp_window_options;
 cp_window_options cp_window_default_options(void);
 cp_window *cp_window_open_ex(const cp_window_desc *,const cp_window_options *);
@@ -262,6 +274,11 @@ void cp_native_text_cache_clear(cp_ui *);
 /* CPU color-font shaping/rasterization with DirectWrite's C COM ABI. Native
  * windows enable it when available; false selects the Uniscribe/GDI backend. */
 bool cp_native_color_text(cp_ui *,bool enabled);
+typedef struct {cp_rect bounds,work_area;float scale;bool primary;} cp_monitor;
+size_t cp_monitors(cp_monitor *out,size_t capacity);
+bool cp_window_monitor(const cp_window *,cp_monitor *out);
+bool cp_window_set_maximize_rect(cp_window *,cp_rect);
+bool cp_window_show_menu(cp_window *,float x,float y);
 #endif
 #ifdef __cplusplus
 }

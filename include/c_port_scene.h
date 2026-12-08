@@ -1,6 +1,7 @@
 #ifndef C_PORT_SCENE_H
 #define C_PORT_SCENE_H
 #include "c_port.h"
+#include "c_port_effects.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +53,13 @@ void cp_scene_workers_trim(void);
  * before reading/writing canvas pixels outside the library (e.g. screenshots).
  * Capture, restore and scroll-copy primitives call this automatically. */
 void cp_scene_direct(cp_canvas *);
+void cp_scene_overlay_begin(cp_canvas *);
+void cp_scene_overlay_end(cp_canvas *);
+void cp_scene_overlay_set_owner(cp_canvas *,uint64_t owner);
+bool cp_scene_has_recorder(const cp_canvas *);
+size_t cp_scene_overlay_mark(const cp_canvas *);
+bool cp_scene_overlay_capture_current(cp_canvas *,size_t from_cmd,cp_rect bounds,cp_layer *out,cp_rect *out_rect);
+bool cp_scene_overlay_capture_previous(cp_canvas *,uint64_t owner,cp_rect bounds,cp_layer *out,cp_rect *out_rect);
 /* Internal extension point for native text and drawing primitives. The bounds
  * must contain every written pixel; opaque=true requires a solid rectangular
  * overwrite over all bounds. Payload is aligned to 16 bytes, copied and compared

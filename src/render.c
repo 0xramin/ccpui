@@ -40,9 +40,9 @@ static cp_irect intersect(cp_irect a,cp_irect b){
 bool cp_canvas_init(cp_canvas *c,uint32_t *p,int w,int h,int stride,float scale){
     if(!c||!p||w<1||h<1||stride<w||!isfinite(scale)||scale<=0||
        (size_t)h>SIZE_MAX/sizeof(uint32_t)/(size_t)stride)return false;
-    *c=(cp_canvas){p,w,h,stride,scale,{0,0,w,h}};return true;
+    *c=(cp_canvas){p,w,h,stride,scale,{0,0,w,h},NULL,0,0};return true;
 }
-typedef enum {DRAW_CLEAR,DRAW_RECT,DRAW_ROUND,DRAW_LINE,DRAW_IMAGE,DRAW_STROKE,DRAW_POLYGON,DRAW_SHADOW,DRAW_CORNERS,DRAW_CHECKER} draw_kind;
+typedef enum {DRAW_CLEAR,DRAW_RECT,DRAW_ROUND,DRAW_LINE,DRAW_IMAGE,DRAW_STROKE,DRAW_POLYGON,DRAW_SHADOW,DRAW_CORNERS,DRAW_CHECKER,DRAW_GRADIENT,DRAW_BORDER_STYLED} draw_kind;
 typedef struct {draw_kind kind;cp_rect rect;cp_point a,b;float params[4];uint32_t color,second;int width,height,stride;size_t count;} draw_command;
 
 static bool scroll_rect_equal(cp_rect a,cp_rect b,int dx,int dy,float scale){cp_canvas c={0};c.scale=scale;cp_irect x=area(&c,a),y=area(&c,b);return abs(x.x0)<=1048576&&abs(x.y0)<=1048576&&abs(x.x1)<=1048576&&abs(x.y1)<=1048576&&y.x0==x.x0+dx&&y.y0==x.y0+dy&&y.x1==x.x1+dx&&y.y1==x.y1+dy;}
@@ -54,6 +54,8 @@ static bool draw_shift_equal(const void *old,size_t old_bytes,const void *now,si
  const unsigned char *ae=(const unsigned char *)old+sizeof a,*be=(const unsigned char *)now+sizeof b;size_t extra=bytes-sizeof a;bool geometry=false;
  switch(a.kind){case DRAW_CLEAR:break;case DRAW_RECT:case DRAW_ROUND:case DRAW_IMAGE:case DRAW_SHADOW:case DRAW_CORNERS:case DRAW_CHECKER:if(!scroll_rect_equal(a.rect,b.rect,dx,dy,scale))return false;a.rect=b.rect=(cp_rect){0};break;
  case DRAW_LINE:if(!scroll_point_equal(a.a,b.a,dx,dy,scale)||!scroll_point_equal(a.b,b.b,dx,dy,scale))return false;a.a=a.b=b.a=b.b=(cp_point){0};break;
+ case DRAW_GRADIENT:if(!scroll_rect_equal(a.rect,b.rect,dx,dy,scale)||!scroll_point_equal(a.a,b.a,dx,dy,scale)||!scroll_point_equal(a.b,b.b,dx,dy,scale))return false;a.rect=b.rect=(cp_rect){0};a.a=a.b=b.a=b.b=(cp_point){0};break;
+ case DRAW_BORDER_STYLED:if(!scroll_rect_equal(a.rect,b.rect,dx,dy,scale))return false;a.rect=b.rect=(cp_rect){0};break;
  case DRAW_POLYGON:if(a.count>extra/sizeof(cp_point)||b.count!=a.count)return false;for(size_t i=0;i<a.count;i++){cp_point x,y;memcpy(&x,ae+i*sizeof x,sizeof x);memcpy(&y,be+i*sizeof y,sizeof y);if(!scroll_point_equal(x,y,dx,dy,scale))return false;}geometry=true;break;
  case DRAW_STROKE:if(a.count>extra/sizeof(cp_stroke)||b.count!=a.count)return false;for(size_t i=0;i<a.count;i++){cp_stroke x,y;memcpy(&x,ae+i*sizeof x,sizeof x);memcpy(&y,be+i*sizeof y,sizeof y);if(x.kind!=y.kind||!scroll_point_equal((cp_point){x.x,x.y},(cp_point){y.x,y.y},dx,dy,scale))return false;x.x=y.x=x.y=y.y=0;if(x.kind==CP_STROKE_LINE){if(!scroll_point_equal((cp_point){x.a,x.b},(cp_point){y.a,y.b},dx,dy,scale))return false;x.a=y.a=x.b=y.b=0;}if(memcmp(&x,&y,sizeof x))return false;}geometry=true;break;
  default:return false;}
@@ -62,7 +64,7 @@ static bool draw_uniform(const void *data,size_t bytes,float scale,cp_irect test
 static void replay_draw(cp_canvas *c,void *user,const void *payload,size_t bytes){
     (void)user;(void)bytes;const draw_command *d=payload;const void *extra=(const unsigned char *)payload+sizeof *d;
     switch(d->kind){
-    case DRAW_CLEAR:for(int y=c->clip.y0;y<c->clip.y1;y++)for(int x=c->clip.x0;x<c->clip.x1;x++)c->pixels[(size_t)y*c->stride+x]=d->color|0xff000000;break;
+    case DRAW_CLEAR:for(int y=c->clip.y0;y<c->clip.y1;y++)for(int x=c->clip.x0;x<c->clip.x1;x++)c->pixels[(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x)]=d->color|0xff000000;break;
     case DRAW_RECT:cp_fill_rect(c,d->rect,d->color);break;
     case DRAW_ROUND:cp_round_rect(c,d->rect,d->params,d->color);break;
     case DRAW_LINE:cp_line(c,d->a,d->b,d->params[0],d->color);break;
@@ -72,6 +74,8 @@ static void replay_draw(cp_canvas *c,void *user,const void *payload,size_t bytes
     case DRAW_SHADOW:cp_shadow(c,d->rect,d->params[0],d->params[1],d->color);break;
     case DRAW_CORNERS:cp_round_corners(c,d->rect,d->params[0],d->color);break;
     case DRAW_CHECKER:cp_checker(c,d->rect,d->params[0],d->color,d->second);break;
+    case DRAW_GRADIENT:{cp_gradient g={(cp_gradient_kind)d->width,d->a,d->b,extra,d->count};cp_fill_gradient(c,d->rect,d->params,&g);break;}
+    case DRAW_BORDER_STYLED:cp_border_styled(c,d->rect,d->params,d->a.x,d->color,(cp_border_style)d->width,d->a.y,d->b.x);break;
     }
 }
 static bool record_draw(cp_canvas *c,const draw_command *d,cp_irect bounds,bool opaque,const void *extra,size_t bytes){return cp_scene_record_builtin(c,replay_draw,NULL,bounds,opaque,d,sizeof *d,extra,bytes,draw_shift_equal,draw_uniform);}
@@ -83,7 +87,7 @@ bool cp_mask(cp_canvas *c,int x,int y,int width,int height,const uint8_t *mask,i
     if(!c||!mask||width<1||height<1||stride<width||(int64_t)x+width>INT_MAX||(int64_t)y+height>INT_MAX||(size_t)height>SIZE_MAX/(size_t)stride)return false;
     cp_irect v=intersect((cp_irect){x,y,x+width,y+height},c->clip);
     if(c->recorder){mask_command d;memset(&d,0,sizeof d);d.x=x;d.y=y;d.width=width;d.height=height;d.stride=stride;d.color=color;cp_scene_record_builtin(c,replay_mask,NULL,v,false,&d,sizeof d,mask,(size_t)(height-1)*stride+width,mask_shift_equal,NULL);return true;}
-    for(int row=v.y0;row<v.y1;row++)for(int col=v.x0;col<v.x1;col++){uint32_t *p=c->pixels+(size_t)row*c->stride+col;*p=blend(*p,color,mask[(size_t)(row-y)*stride+(col-x)]);}return true;
+    for(int row=v.y0;row<v.y1;row++)for(int col=v.x0;col<v.x1;col++){uint32_t *p=c->pixels+(size_t)(row-c->origin_y)*c->stride+(size_t)(col-c->origin_x);*p=blend(*p,color,mask[(size_t)(row-y)*stride+(col-x)]);}return true;
 }
 void cp_clear(cp_canvas *c,uint32_t color){
     if(c->recorder){draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_CLEAR;d.color=color;cp_irect clip=c->clip;c->clip=(cp_irect){0,0,c->width,c->height};record_draw(c,&d,c->clip,true,NULL,0);c->clip=clip;return;}
@@ -95,16 +99,16 @@ cp_irect cp_clip_push(cp_canvas *c,cp_rect r){
     c->clip=rect_valid(r)?intersect(old,outer):(cp_irect){0,0,0,0};return old;
 }
 void cp_clip_pop(cp_canvas *c,cp_irect old){
-    c->clip=intersect(old,(cp_irect){0,0,c->width,c->height});
+    c->clip=intersect(old,(cp_irect){c->origin_x,c->origin_y,c->width,c->height});
 }
 void cp_fill_rect(cp_canvas *c,cp_rect r,uint32_t color){
     if(!rect_valid(r)||!(color>>24))return;
     cp_irect v=intersect(area(c,r),c->clip);
     if(c->recorder){draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_RECT;d.rect=r;d.color=color;record_draw(c,&d,v,color>>24==255,NULL,0);return;}
     for(int y=v.y0;y<v.y1;y++){
-        uint32_t *row=c->pixels+(size_t)y*c->stride;
-        if(color>>24==255)for(int x=v.x0;x<v.x1;x++)row[x]=color;
-        else for(int x=v.x0;x<v.x1;x++)row[x]=mix(row[x],color,color>>24);
+        uint32_t *row=c->pixels+(size_t)(y-c->origin_y)*c->stride;
+        if(color>>24==255)for(int x=v.x0;x<v.x1;x++)row[x-c->origin_x]=color;
+        else for(int x=v.x0;x<v.x1;x++)row[x-c->origin_x]=mix(row[x-c->origin_x],color,color>>24);
     }
 }
 void cp_round_rect(cp_canvas *c,cp_rect rect,const float rr[4],uint32_t color){
@@ -120,8 +124,8 @@ void cp_round_rect(cp_canvas *c,cp_rect rect,const float rr[4],uint32_t color){
         int solid0=(y>=a.y0+rmax&&y<a.y1-rmax)?INT_MIN:a.x0+rmax;
         int solid1=(y>=a.y0+rmax&&y<a.y1-rmax)?INT_MAX:a.x1-rmax;
         int mid0=maxi(v.x0,mini(solid0,v.x1)),mid1=maxi(mid0,mini(solid1,v.x1));
-        uint32_t *row=c->pixels+(size_t)y*c->stride;
-        for(int x=mid0;x<mid1;x++)row[x]=color>>24==255?color:mix(row[x],color,color>>24);
+        uint32_t *row=c->pixels+(size_t)(y-c->origin_y)*c->stride;
+        for(int x=mid0;x<mid1;x++)row[x-c->origin_x]=color>>24==255?color:mix(row[x-c->origin_x],color,color>>24);
         for(int side=0;side<2;side++){
             int begin=side?mid1:v.x0,end=side?v.x1:mid0;
             for(int x=begin;x<end;x++){
@@ -131,7 +135,7 @@ void cp_round_rect(cp_canvas *c,cp_rect rect,const float rr[4],uint32_t color){
                 float ox=maxf(qx,0),oy=maxf(qy,0);
                 float d=sqrtf(ox*ox+oy*oy)+minf(maxf(qx,qy),0)-r;
                 uint32_t cov=(uint32_t)(clamp(0.5f-d,0,1)*255.0f);
-                if(cov)row[x]=blend(row[x],color,cov);
+                if(cov)row[x-c->origin_x]=blend(row[x-c->origin_x],color,cov);
             }
         }
     }
@@ -151,7 +155,7 @@ void cp_line(cp_canvas *c,cp_point p,cp_point q,float width,uint32_t color){
         float px=x+0.5f-ax,py=y+0.5f-ay,t=l2>0?clamp((px*dx+py*dy)/l2,0,1):0;
         float ex=px-t*dx,ey=py-t*dy,d=sqrtf(ex*ex+ey*ey);
         uint32_t cov=(uint32_t)(clamp(half+0.5f-d,0,1)*255);
-        size_t i=(size_t)y*c->stride+x;c->pixels[i]=blend(c->pixels[i],color,cov);
+        size_t i=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);c->pixels[i]=blend(c->pixels[i],color,cov);
     }
 }
 void cp_circle(cp_canvas *c,cp_point p,float radius,uint32_t color){
@@ -170,7 +174,7 @@ void cp_image(cp_canvas *c,cp_rect r,const uint8_t *rgba,int w,int h,int stride,
         int sx=(int)(source>=(uint64_t)w?w-1:source),sy=(int)((int64_t)(y-a.y0)*h/(a.y1-a.y0));
         const uint8_t *p=rgba+(size_t)sy*stride+(size_t)sx*4;
         uint32_t color=((uint32_t)p[3]<<24)|((uint32_t)p[0]<<16)|((uint32_t)p[1]<<8)|p[2];
-        size_t i=(size_t)y*c->stride+x;c->pixels[i]=blend(c->pixels[i],color,alpha);
+        size_t i=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);c->pixels[i]=blend(c->pixels[i],color,alpha);
     }
 }
 typedef struct {cp_stroke s;cp_irect bounds;float ends[4];} prepared;
@@ -181,8 +185,12 @@ static float stroke_distance(const prepared *p,float x,float y){
         float t=len2>0?clamp((dx*vx+dy*vy)/len2,0,1):0;return hypotf(dx-t*vx,dy-t*vy);
     }
     if(s.kind==CP_STROKE_CIRCLE)return fabsf(hypotf(dx,dy)-s.a);
-    float angle=atan2f(dy,dx),tau=6.283185307179586f;
-    bool on=(angle>=s.b&&angle<=s.c)||(angle-tau>=s.b&&angle-tau<=s.c)||(angle+tau>=s.b&&angle+tau<=s.c);
+    float angle=atan2f(dy,dx),tau=6.283185307179586f,span=s.c-s.b;
+    bool on=span>=tau;
+    if(!on){
+        if(fabsf(s.b)<=10.0f&&fabsf(s.c)<=10.0f)on=(angle>=s.b&&angle<=s.c)||(angle-tau>=s.b&&angle-tau<=s.c)||(angle+tau>=s.b&&angle+tau<=s.c);
+        else{float rel=fmodf(angle-s.b,tau);if(rel<0)rel+=tau;on=rel<=span;}
+    }
     if(on)return fabsf(hypotf(dx,dy)-s.a);
     return minf(hypotf(dx-p->ends[0],dy-p->ends[1]),hypotf(dx-p->ends[2],dy-p->ends[3]));
 }
@@ -213,7 +221,7 @@ bool cp_stroke_draw(cp_canvas *c,const cp_stroke *shapes,size_t n,float width,ui
             float d=INFINITY,px=(x+0.5f)/c->scale,py=(y+0.5f)/c->scale;
             for(size_t i=0;i<n;i++)if(x>=p[i].bounds.x0&&x<p[i].bounds.x1&&y>=p[i].bounds.y0&&y<p[i].bounds.y1)d=minf(d,stroke_distance(&p[i],px,py));
             uint32_t cov=(uint32_t)(clamp(half+0.5f-d*c->scale,0,1)*255);
-            if(cov){size_t at=(size_t)y*c->stride+x;c->pixels[at]=blend(c->pixels[at],color,cov);}
+            if(cov){size_t at=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);c->pixels[at]=blend(c->pixels[at],color,cov);}
         }
     }
     if(p!=local)free(p);return valid;
@@ -251,7 +259,7 @@ bool cp_polygon(cp_canvas *c,const cp_point *points,size_t n,uint32_t color){
             for(int x=begin;x<end;x++)cover[x-v.x0]+=clamp(minf(right,x+1.0f)-maxf(left,(float)x),0,1)*0.25f;
         }
         for(int x=v.x0;x<v.x1;x++){
-            uint32_t cov=(uint32_t)roundf(minf(cover[x-v.x0],1)*255);size_t i=(size_t)y*c->stride+x;
+            uint32_t cov=(uint32_t)roundf(minf(cover[x-v.x0],1)*255);size_t i=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);
             if(cov)c->pixels[i]=blend(c->pixels[i],color,cov);
         }
     }
@@ -263,22 +271,43 @@ static float rounded_distance(cp_irect a,float r,float px,float py){
     float ox=maxf(qx,0),oy=maxf(qy,0);return sqrtf(ox*ox+oy*oy)+minf(maxf(qx,qy),0)-r;
 }
 void cp_shadow(cp_canvas *c,cp_rect r,float radius,float blur,uint32_t color){
-    if(!rect_valid(r)||!isfinite(radius)||!isfinite(blur)||blur<=0)return;
+    if(!rect_valid(r)||!isfinite(radius)||!isfinite(blur)||blur<=0||!(color>>24))return;
     cp_irect a=area(c,r);float b=blur*c->scale,rad=clamp(radius*c->scale,0,minf((a.x1-a.x0)*0.5f,(a.y1-a.y0)*0.5f));
     int spread=pixel(ceilf(b));cp_irect v=intersect((cp_irect){a.x0-spread,a.y0-spread,a.x1+spread,a.y1+spread},c->clip);
+    if(v.x0>=v.x1||v.y0>=v.y1)return;
     if(c->recorder){draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_SHADOW;d.rect=r;d.params[0]=radius;d.params[1]=blur;d.color=color;record_draw(c,&d,v,false,NULL,0);return;}
-    for(int y=v.y0;y<v.y1;y++)for(int x=v.x0;x<v.x1;x++){
-        float d=rounded_distance(a,rad,x+0.5f,y+0.5f),u=clamp((d/b+1)*0.5f,0,1);
-        uint32_t alpha=(uint32_t)((color>>24)*(1-u*u*(3-2*u)));size_t i=(size_t)y*c->stride+x;c->pixels[i]=mix(c->pixels[i],color,alpha);
+    uint32_t base_a=color>>24;
+    int in_margin=(int)ceilf(b+rad)+1;
+    int in_x0=a.x0+in_margin,in_x1=a.x1-in_margin,in_y0=a.y0+in_margin,in_y1=a.y1-in_margin;
+    for(int y=v.y0;y<v.y1;y++){
+        uint32_t *row=c->pixels+(size_t)(y-c->origin_y)*c->stride;
+        int m0=(y>=in_y0&&y<in_y1&&in_x0<in_x1)?maxi(v.x0,in_x0):v.x0;
+        int m1=(y>=in_y0&&y<in_y1&&in_x0<in_x1)?mini(v.x1,in_x1):m0;
+        if(m1<m0)m1=m0;
+        for(int x=v.x0;x<m0;x++){
+            float d=rounded_distance(a,rad,x+0.5f,y+0.5f),u=clamp((d/b+1)*0.5f,0,1);
+            uint32_t alpha=(uint32_t)(base_a*(1-u*u*(3-2*u)));row[x-c->origin_x]=mix(row[x-c->origin_x],color,alpha);
+        }
+        for(int x=m0;x<m1;x++)row[x-c->origin_x]=mix(row[x-c->origin_x],color,base_a);
+        for(int x=m1;x<v.x1;x++){
+            float d=rounded_distance(a,rad,x+0.5f,y+0.5f),u=clamp((d/b+1)*0.5f,0,1);
+            uint32_t alpha=(uint32_t)(base_a*(1-u*u*(3-2*u)));row[x-c->origin_x]=mix(row[x-c->origin_x],color,alpha);
+        }
     }
 }
 void cp_round_corners(cp_canvas *c,cp_rect r,float radius,uint32_t color){
     if(!rect_valid(r)||!isfinite(radius))return;cp_irect a=area(c,r),v=intersect(a,c->clip);
+    if(v.x0>=v.x1||v.y0>=v.y1)return;
     if(c->recorder){draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_CORNERS;d.rect=r;d.params[0]=radius;d.color=color;record_draw(c,&d,v,false,NULL,0);return;}
     float rad=clamp(radius*c->scale,0,minf((a.x1-a.x0)*0.5f,(a.y1-a.y0)*0.5f));
-    for(int y=v.y0;y<v.y1;y++)for(int x=v.x0;x<v.x1;x++){
-        uint32_t cov=(uint32_t)(clamp(0.5f+rounded_distance(a,rad,x+0.5f,y+0.5f),0,1)*255);size_t i=(size_t)y*c->stride+x;
-        if(cov)c->pixels[i]=blend(c->pixels[i],color,cov);
+    int cr=(int)ceilf(rad+1.0f),top_end=a.y0+cr,bot_start=a.y1-cr,left_end=a.x0+cr,right_start=a.x1-cr;
+    for(int y=v.y0;y<v.y1;y++){
+        if(y>=top_end&&y<bot_start){y=bot_start-1;continue;}
+        for(int x=v.x0;x<v.x1;x++){
+            if(x>=left_end&&x<right_start){x=right_start-1;continue;}
+            uint32_t cov=(uint32_t)(clamp(0.5f+rounded_distance(a,rad,x+0.5f,y+0.5f),0,1)*255);size_t i=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);
+            if(cov)c->pixels[i]=blend(c->pixels[i],color,cov);
+        }
     }
 }
 bool cp_move_rect(cp_canvas *c,cp_rect rect,int dx,int dy){
@@ -350,5 +379,135 @@ bool cp_capture_blend(cp_canvas *c,const cp_capture *saved,float radius,float op
 void cp_checker(cp_canvas *c,cp_rect rect,float cell,uint32_t first,uint32_t second){
     if(!c||!rect_valid(rect)||!isfinite(cell)||cell<=0)return;cp_irect a=area(c,rect),v=intersect(a,c->clip);int step=maxi(1,pixel(cell*c->scale));
     if(c->recorder){draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_CHECKER;d.rect=rect;d.params[0]=cell;d.color=first;d.second=second;record_draw(c,&d,v,false,NULL,0);return;}
-    for(int y=v.y0;y<v.y1;y++)for(int x=v.x0;x<v.x1;x++){uint32_t color=(((x-a.x0)/step+(y-a.y0)/step)&1)?second:first;uint32_t *p=c->pixels+(size_t)y*c->stride+x;*p=blend(*p,color,255);}
+    for(int y=v.y0;y<v.y1;y++)for(int x=v.x0;x<v.x1;x++){uint32_t color=(((x-a.x0)/step+(y-a.y0)/step)&1)?second:first;uint32_t *p=c->pixels+(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);*p=blend(*p,color,255);}
+}
+static uint32_t sample_gradient(const cp_color_stop *stops,size_t n,float t){
+    t=clamp(t,0.0f,1.0f);
+    if(t<=stops[0].offset)return stops[0].color;
+    if(t>=stops[n-1].offset)return stops[n-1].color;
+    size_t i=0;while(i+1<n&&stops[i+1].offset<t)i++;
+    if(i+1>=n)return stops[n-1].color;
+    float o0=stops[i].offset,o1=stops[i+1].offset,span=o1-o0;
+    float f=span>1e-6f?clamp((t-o0)/span,0.0f,1.0f):1.0f;
+    uint32_t c0=stops[i].color,c1=stops[i+1].color;
+    float a0=((c0>>24)&255)/255.0f,a1=((c1>>24)&255)/255.0f,a=a0+(a1-a0)*f;
+    if(a<=1e-5f)return 0;
+    float r=((((c0>>16)&255)*a0)*(1.0f-f)+(((c1>>16)&255)*a1)*f)/a;
+    float g=((((c0>>8)&255)*a0)*(1.0f-f)+(((c1>>8)&255)*a1)*f)/a;
+    float b=(((c0&255)*a0)*(1.0f-f)+((c1&255)*a1)*f)/a;
+    return ((uint32_t)clamp(roundf(a*255.0f),0,255)<<24)|((uint32_t)clamp(roundf(r),0,255)<<16)|((uint32_t)clamp(roundf(g),0,255)<<8)|(uint32_t)clamp(roundf(b),0,255);
+}
+static float rounded_sdf4(float px,float py,float cx,float cy,float hw,float hh,const float rs[4]){
+    int ri=py<cy?(px<cx?0:1):(px<cx?3:2);float r=rs[ri];
+    float qx=fabsf(px-cx)-(hw-r),qy=fabsf(py-cy)-(hh-r);
+    float ox=maxf(qx,0),oy=maxf(qy,0);return sqrtf(ox*ox+oy*oy)+minf(maxf(qx,qy),0)-r;
+}
+void cp_fill_gradient(cp_canvas *c,cp_rect r,const float radii[4],const cp_gradient *grad){
+    if(!c||!rect_valid(r)||!grad||!grad->stops||grad->stop_count<2||grad->stop_count>32)return;
+    if(grad->kind!=CP_GRADIENT_LINEAR&&grad->kind!=CP_GRADIENT_RADIAL)return;
+    if(!isfinite(grad->start.x)||!isfinite(grad->start.y)||!isfinite(grad->end.x)||!isfinite(grad->end.y))return;
+    for(size_t i=0;i<grad->stop_count;i++)if(!isfinite(grad->stops[i].offset))return;
+    float rr[4]={0};if(radii)memcpy(rr,radii,sizeof rr);
+    cp_irect a=area(c,r),v=intersect(a,c->clip);if(v.x0>=v.x1||v.y0>=v.y1)return;
+    if(c->recorder){
+        draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_GRADIENT;d.rect=r;d.a=grad->start;d.b=grad->end;
+        memcpy(d.params,rr,sizeof d.params);d.width=(int)grad->kind;d.count=grad->stop_count;
+        record_draw(c,&d,v,false,grad->stops,grad->stop_count*sizeof(cp_color_stop));return;
+    }
+    float hw=(a.x1-a.x0)*0.5f,hh=(a.y1-a.y0)*0.5f,limit=minf(hw,hh),rs[4];
+    for(int i=0;i<4;i++)rs[i]=isfinite(rr[i])?clamp(rr[i]*c->scale,0,limit):0;
+    float cx=a.x0+hw,cy=a.y0+hh,dx=grad->end.x-grad->start.x,dy=grad->end.y-grad->start.y,l2=dx*dx+dy*dy,rad=hypotf(dx,dy);
+    for(int y=v.y0;y<v.y1;y++){
+        float py=y+0.5f,ly=py/c->scale;
+        for(int x=v.x0;x<v.x1;x++){
+            float px=x+0.5f,d=rounded_sdf4(px,py,cx,cy,hw,hh,rs);
+            uint32_t cov=(uint32_t)(clamp(0.5f-d,0,1)*255.0f);if(!cov)continue;
+            float lx=px/c->scale,t=0;
+            if(grad->kind==CP_GRADIENT_LINEAR)t=l2>0?clamp(((lx-grad->start.x)*dx+(ly-grad->start.y)*dy)/l2,0,1):0;
+            else if(fabsf(dx)>1e-4f&&fabsf(dy)>1e-4f){float ex=(lx-grad->start.x)/fabsf(dx),ey=(ly-grad->start.y)/fabsf(dy);t=clamp(hypotf(ex,ey),0.0f,1.0f);}
+            else t=rad>0?clamp(hypotf(lx-grad->start.x,ly-grad->start.y)/rad,0,1):1;
+            uint32_t color=sample_gradient(grad->stops,grad->stop_count,t);
+            size_t idx=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);
+            c->pixels[idx]=blend(c->pixels[idx],color,cov);
+        }
+    }
+}
+void cp_border_styled(cp_canvas *c,cp_rect r,const float radii[4],float width,uint32_t color,cp_border_style style,float dash,float gap){
+    if(!c||!rect_valid(r)||!isfinite(width)||width<=0||!(color>>24)||style<CP_BORDER_SOLID||style>CP_BORDER_DOTTED)return;
+    if(!isfinite(dash)||!isfinite(gap))return;
+    float rr[4]={0};if(radii)memcpy(rr,radii,sizeof rr);
+    dash=dash>0?dash:width*3.0f;gap=gap>0?gap:width*2.0f;
+    cp_irect a=area(c,r),v=intersect(a,c->clip);if(v.x0>=v.x1||v.y0>=v.y1)return;
+    if(c->recorder){
+        draw_command d;memset(&d,0,sizeof d);d.kind=DRAW_BORDER_STYLED;d.rect=r;memcpy(d.params,rr,sizeof d.params);
+        d.a=(cp_point){width,dash};d.b=(cp_point){gap,0};d.color=color;d.width=(int)style;
+        record_draw(c,&d,v,false,NULL,0);return;
+    }
+    float hw=(a.x1-a.x0)*0.5f,hh=(a.y1-a.y0)*0.5f,limit=minf(hw,hh),rs[4];
+    for(int i=0;i<4;i++)rs[i]=isfinite(rr[i])?clamp(rr[i]*c->scale,0,limit):0;
+    float bw=width*c->scale,half_w=bw*0.5f,cx=a.x0+hw,cy=a.y0+hh;
+    float chw=hw-half_w,chh=hh-half_w;
+    if(style==CP_BORDER_SOLID||chw<=0.5f||chh<=0.5f){
+        float ihw=hw-bw,ihh=hh-bw,irs[4],max_r=0;
+        for(int i=0;i<4;i++){irs[i]=maxf(rs[i]-bw,0);if(rs[i]>max_r)max_r=rs[i];}
+        int margin=(int)ceilf(maxf(bw,max_r)+1.0f),ix0=a.x0+margin,ix1=a.x1-margin,iy0=a.y0+margin,iy1=a.y1-margin;
+        for(int y=v.y0;y<v.y1;y++){
+            float py=y+0.5f;bool mid_y=y>=iy0&&y<iy1;
+            for(int x=v.x0;x<v.x1;x++){
+                if(mid_y&&x>=ix0&&x<ix1){x=ix1-1;continue;}
+                float px=x+0.5f,d_out=rounded_sdf4(px,py,cx,cy,hw,hh,rs);
+                float d=d_out;if(ihw>0&&ihh>0){float d_in=rounded_sdf4(px,py,cx,cy,ihw,ihh,irs);d=maxf(d_out,-d_in);}
+                uint32_t cov=(uint32_t)(clamp(0.5f-d,0,1)*255.0f);
+                if(cov){size_t idx=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);c->pixels[idx]=blend(c->pixels[idx],color,cov);}
+            }
+        }
+        return;
+    }
+    float rc[4],climit=minf(chw,chh);
+    for(int i=0;i<4;i++)rc[i]=clamp(rs[i]-half_w,0,climit);
+    const float pi=3.141592653589793f,hpi=1.5707963267948966f;
+    float l_top=maxf(2*chw-rc[0]-rc[1],0),a1=hpi*rc[1],l_right=maxf(2*chh-rc[1]-rc[2],0),a2=hpi*rc[2];
+    float l_bot=maxf(2*chw-rc[2]-rc[3],0),a3=hpi*rc[3],l_left=maxf(2*chh-rc[3]-rc[0],0),a0=hpi*rc[0];
+    float perim=l_top+a1+l_right+a2+l_bot+a3+l_left+a0;
+    if(perim<=1e-3f)return;
+    float raw_period=(dash+gap)*c->scale;
+    int seg_count=raw_period>0?maxi(1,(int)roundf(perim/raw_period)):1;
+    float period=perim/(float)seg_count,dlen=period*(dash/(dash+gap));
+    for(int y=v.y0;y<v.y1;y++){
+        float py=y+0.5f,ly=py-cy;
+        for(int x=v.x0;x<v.x1;x++){
+            float px=x+0.5f,lx=px-cx,s=0,dc=0;
+            if(lx<-(chw-rc[0])&&ly<-(chh-rc[0])&&rc[0]>0){
+                float dx=lx+(chw-rc[0]),dy=ly+(chh-rc[0]),th=atan2f(dy,dx);
+                s=perim-a0+((th+pi)/hpi)*a0;dc=hypotf(dx,dy)-rc[0];
+            }else if(lx>(chw-rc[1])&&ly<-(chh-rc[1])&&rc[1]>0){
+                float dx=lx-(chw-rc[1]),dy=ly+(chh-rc[1]),th=atan2f(dy,dx);
+                s=l_top+((th+hpi)/hpi)*a1;dc=hypotf(dx,dy)-rc[1];
+            }else if(lx>(chw-rc[2])&&ly>(chh-rc[2])&&rc[2]>0){
+                float dx=lx-(chw-rc[2]),dy=ly-(chh-rc[2]),th=atan2f(dy,dx);
+                s=l_top+a1+l_right+(th/hpi)*a2;dc=hypotf(dx,dy)-rc[2];
+            }else if(lx<-(chw-rc[3])&&ly>(chh-rc[3])&&rc[3]>0){
+                float dx=lx+(chw-rc[3]),dy=ly-(chh-rc[3]),th=atan2f(dy,dx);
+                s=l_top+a1+l_right+a2+l_bot+((th-hpi)/hpi)*a3;dc=hypotf(dx,dy)-rc[3];
+            }else{
+                float dt=fabsf(ly+chh),dr=fabsf(lx-chw),db=fabsf(ly-chh),dl=fabsf(lx+chw),m=minf(minf(dt,dr),minf(db,dl));
+                if(m==dt){dc=-ly-chh;s=clamp(lx+(chw-rc[0]),0,l_top);}
+                else if(m==dr){dc=lx-chw;s=l_top+a1+clamp(ly+(chh-rc[1]),0,l_right);}
+                else if(m==db){dc=ly-chh;s=l_top+a1+l_right+a2+clamp((chw-rc[2])-lx,0,l_bot);}
+                else{dc=-lx-chw;s=l_top+a1+l_right+a2+l_bot+a3+clamp((chh-rc[3])-ly,0,l_left);}
+            }
+            if(fabsf(dc)>half_w+1.0f)continue;
+            float phase=fmodf(s,period);if(phase<0)phase+=period;
+            float alpha=0;
+            if(style==CP_BORDER_DASHED){
+                float ds=phase<=dlen?-minf(phase,dlen-phase):minf(phase-dlen,period-phase);
+                alpha=clamp(half_w+0.5f-fabsf(dc),0,1)*clamp(0.5f-ds,0,1);
+            }else{
+                float dist=hypotf(phase-0.5f*period,dc);
+                alpha=clamp(half_w+0.5f-dist,0,1);
+            }
+            uint32_t cov=(uint32_t)(alpha*255.0f);
+            if(cov){size_t idx=(size_t)(y-c->origin_y)*c->stride+(size_t)(x-c->origin_x);c->pixels[idx]=blend(c->pixels[idx],color,cov);}
+        }
+    }
 }

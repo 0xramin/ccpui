@@ -192,16 +192,16 @@ static void float_place(cp_box_node *c,cp_rect parent,cp_rect window){
     else if(p.kind==CP_WINDOW_FILL){x=window.x;y=window.y;}
     else if(p.kind==CP_PIN_RIGHT){x=parent.x+parent.w-p.x-w;y=parent.y+p.y;}
     else if(p.kind==CP_PIN_BOTTOM){x=parent.x+p.x;y=parent.y+parent.h-p.y-h;}
-    else if(p.kind==CP_WINDOW_EDGE){x=window.x;y=window.y;if(p.side==CP_RIGHT)x+=window.w-w;if(p.side==CP_BOTTOM)y+=window.h-h;}
+    else if(p.kind==CP_WINDOW_EDGE){x=window.x;y=window.y;if(p.side==CP_SIDE_RIGHT)x+=window.w-w;if(p.side==CP_SIDE_BOTTOM)y+=window.h-h;}
     else if(p.kind==CP_ANCHORED){
-        cp_rect a=p.anchor;bool vertical=p.side==CP_TOP||p.side==CP_BOTTOM;
+        cp_rect a=p.anchor;bool vertical=p.side==CP_SIDE_TOP||p.side==CP_SIDE_BOTTOM;
         float along=vertical?a.w-w:a.h-h,align=p.align==CP_CENTER?along*0.5f:p.align==CP_END?along:0;
-        if(vertical){x=a.x+align;y=p.side==CP_BOTTOM?a.y+a.h+4:a.y-4-h;
-            if(p.side==CP_BOTTOM&&y+h>window.y+window.h-4&&a.y-4-h>=window.y+4)y=a.y-4-h;
-            if(p.side==CP_TOP&&y<window.y+4&&a.y+a.h+4+h<=window.y+window.h-4)y=a.y+a.h+4;
-        }else{x=p.side==CP_RIGHT?a.x+a.w+4:a.x-4-w;y=a.y+align;
-            if(p.side==CP_RIGHT&&x+w>window.x+window.w-4&&a.x-4-w>=window.x+4)x=a.x-4-w;
-            if(p.side==CP_LEFT&&x<window.x+4&&a.x+a.w+4+w<=window.x+window.w-4)x=a.x+a.w+4;
+        if(vertical){x=a.x+align;y=p.side==CP_SIDE_BOTTOM?a.y+a.h+4:a.y-4-h;
+            if(p.side==CP_SIDE_BOTTOM&&y+h>window.y+window.h-4&&a.y-4-h>=window.y+4)y=a.y-4-h;
+            if(p.side==CP_SIDE_TOP&&y<window.y+4&&a.y+a.h+4+h<=window.y+window.h-4)y=a.y+a.h+4;
+        }else{x=p.side==CP_SIDE_RIGHT?a.x+a.w+4:a.x-4-w;y=a.y+align;
+            if(p.side==CP_SIDE_RIGHT&&x+w>window.x+window.w-4&&a.x-4-w>=window.x+4)x=a.x-4-w;
+            if(p.side==CP_SIDE_LEFT&&x<window.x+4&&a.x+a.w+4+w<=window.x+window.w-4)x=a.x+a.w+4;
         }
         x=maxf(window.x+4,minf(x,window.x+window.w-4-w));y=maxf(window.y+4,minf(y,window.y+window.h-4-h));
     }
@@ -241,3 +241,67 @@ static void place(cp_boxes *b){
 bool cp_boxes_widths(cp_boxes *b){if(!b||b->failed||b->depth!=1||!b->count)return false;fit(b,0);grow(b,0);return true;}
 bool cp_boxes_finish(cp_boxes *b){if(!b||b->failed||b->depth!=1||!b->count)return false;fit(b,1);grow(b,1);place(b);return true;}
 bool cp_boxes_layout(cp_boxes *b){return cp_boxes_widths(b)&&cp_boxes_finish(b);}
+cp_boxes *cp_ui_boxes(cp_ui *u){
+    if(!u)return NULL;
+    if(!u->boxes_store){
+        cp_boxes *b=malloc(sizeof *b);if(!b)return NULL;
+        if(!cp_boxes_init(b,32)){free(b);return NULL;}
+        u->boxes_store=b;
+    }
+    return (cp_boxes *)u->boxes_store;
+}
+void cp_ui_boxes_dispose(cp_ui *u){
+    if(u&&u->boxes_store){cp_boxes_dispose((cp_boxes *)u->boxes_store);free(u->boxes_store);u->boxes_store=NULL;}
+}
+bool cp_ui_boxes_begin(cp_ui *u,cp_rect bounds){
+    cp_boxes *b=cp_ui_boxes(u);return b&&cp_boxes_begin(b,bounds);
+}
+uint32_t cp_ui_box_open(cp_ui *u,cp_box_style style){
+    return u&&u->boxes_store?cp_box_open((cp_boxes *)u->boxes_store,style):CP_BOX_NONE;
+}
+bool cp_ui_box_close(cp_ui *u){
+    return u&&u->boxes_store&&cp_box_close((cp_boxes *)u->boxes_store);
+}
+uint32_t cp_ui_box_leaf(cp_ui *u,cp_box_style style,float width,float height){
+    return u&&u->boxes_store?cp_box_leaf((cp_boxes *)u->boxes_store,style,width,height):CP_BOX_NONE;
+}
+static bool ui_ws_byte(unsigned char c){return c==' '||c=='\t'||c=='\n'||c=='\r';}
+static float ui_measure_span(cp_ui *u,const char *s,size_t n,float size){
+    if(!n)return 0.0f;
+    if(!u->text_backend)return (float)n*8.0f;
+    char local[256],*buf=n<sizeof local?local:malloc(n+1);
+    if(!buf){u->failed=true;return 0.0f;}
+    memcpy(buf,s,n);buf[n]=0;
+    float w=u->text_backend(u->text_user,u->canvas,(cp_rect){0},buf,size,0,false);
+    if(buf!=local)free(buf);
+    return (!isfinite(w)||w<0)?0.0f:w;
+}
+uint32_t cp_ui_box_text(cp_ui *u,cp_box_style style,const char *utf8,float font_size,float line_height){
+    if(!u||!u->boxes_store||!utf8)return CP_BOX_NONE;
+    cp_boxes *b=(cp_boxes *)u->boxes_store;
+    float sz=font_size>0?font_size:u->theme.font_size;
+    float lh=line_height>0?line_height:sz*1.5f;
+    if(!isfinite(sz)||sz<=0||!isfinite(lh)||lh<0){b->failed=true;return CP_BOX_NONE;}
+    size_t len=strlen(utf8);
+    float full_w=ui_measure_span(u,utf8,len,sz);
+    float min_w=0.0f;
+    for(size_t i=0;i<len;){
+        while(i<len&&ui_ws_byte((unsigned char)utf8[i]))i++;
+        size_t start=i;
+        while(i<len&&!ui_ws_byte((unsigned char)utf8[i]))i++;
+        if(i>start){float tw=ui_measure_span(u,utf8+start,i-start,sz);if(tw>min_w)min_w=tw;}
+    }
+    if(min_w>full_w)min_w=full_w;
+    return cp_box_text(b,style,full_w,lh,min_w,lh*0.8f);
+}
+bool cp_ui_boxes_layout(cp_ui *u){
+    return u&&u->boxes_store&&cp_boxes_layout((cp_boxes *)u->boxes_store);
+}
+cp_rect cp_ui_box_rect(const cp_ui *u,uint32_t id){
+    const cp_box_node *n=(u&&u->boxes_store)?cp_box_get((const cp_boxes *)u->boxes_store,id):NULL;
+    return n?n->rect:(cp_rect){0};
+}
+cp_rect cp_ui_box_clip(const cp_ui *u,uint32_t id){
+    const cp_box_node *n=(u&&u->boxes_store)?cp_box_get((const cp_boxes *)u->boxes_store,id):NULL;
+    return n?n->clip:(cp_rect){0};
+}

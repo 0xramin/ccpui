@@ -23,7 +23,45 @@ static uint64_t sub(uint64_t id,uint64_t key){uint64_t result=cp_id_u64(id,key);
 uint32_t cp_control_mix(uint32_t a,uint32_t b,float t){cp_color x={(a>>16&255)/255.f,(a>>8&255)/255.f,(a&255)/255.f,(a>>24)/255.f},y={(b>>16&255)/255.f,(b>>8&255)/255.f,(b&255)/255.f,(b>>24)/255.f};return cp_color_argb(cp_color_mix(x,y,t));}
 uint32_t cp_control_alpha(uint32_t c,float a){return(c&0xffffff)|((uint32_t)roundf((c>>24)*clampf(a,0,1))<<24);}
 void cp_control_text(cp_ui *u,cp_canvas *c,cp_rect r,const char *text,float size,uint32_t color){if(u->text_backend&&text&&*text&&r.w>0&&r.h>0){cp_irect clip=cp_clip_push(c,r);u->text_backend(u->text_user,c,r,text,size,color,true);cp_clip_pop(c,clip);}}
+void cp_control_text_aligned(cp_ui *u,cp_canvas *c,cp_rect r,const char *text,float size,uint32_t color,int align){
+    if(!u->text_backend||!text||!*text||r.w<=0||r.h<=0)return;
+    cp_irect clip=cp_clip_push(c,r);
+    if(align){float w=u->text_backend(u->text_user,c,(cp_rect){0,0,100000,r.h},text,size,color,false);float gap=fmaxf(0.0f,r.w-w);if(align==1)r.x+=gap*0.5f;else if(align==2)r.x+=gap;r.w=fmaxf(r.w-(align==1?gap*0.5f:gap),1.0f);}
+    u->text_backend(u->text_user,c,r,text,size,color,true);cp_clip_pop(c,clip);
+}
 void cp_control_stroke(cp_canvas *c,cp_rect r,float radius,float width,uint32_t color){cp_stroke outline[8];cp_stroke_rounded(r,fmaxf(0,radius),outline);cp_stroke_draw(c,outline,8,width,color);}
+float cp_snap_line_width(float width,float scale){
+    if(width>0.0f&&scale>0.0f){float p=floorf(width*scale+0.001f);return (p<1.0f?1.0f:p)/scale;}
+    return width;
+}
+cp_rect cp_snap_rect(cp_rect r,float scale){
+    if(!(scale>0.0f)||!rect_valid(r))return r;
+    float x0=floorf(r.x*scale+0.5f)/scale,y0=floorf(r.y*scale+0.5f)/scale;
+    float x1=floorf((r.x+r.w)*scale+0.5f)/scale,y1=floorf((r.y+r.h)*scale+0.5f)/scale;
+    return (cp_rect){x0,y0,fmaxf(x1-x0,0.0f),fmaxf(y1-y0,0.0f)};
+}
+cp_rect cp_snap_rule(cp_rect r,float scale){
+    cp_rect line=cp_snap_rect(r,scale);
+    if(r.w>r.h)line.h=cp_snap_line_width(r.h,scale);
+    else line.w=cp_snap_line_width(r.w,scale);
+    return line;
+}
+void cp_rounded_box(cp_canvas *c,cp_rect r,float radius,float border_w,uint32_t bg,uint32_t border){
+    if(!c||!rect_valid(r))return;float rad=fmaxf(0.0f,radius);
+    if(border_w>0.0f&&(border>>24)){
+        r=cp_snap_rect(r,c->scale);border_w=cp_snap_line_width(border_w,c->scale);
+    }
+    if(border_w>0.0f&&(border>>24)&&r.w>2.0f*border_w&&r.h>2.0f*border_w){
+        cp_rounded(c,r,rad,border);
+        if(bg>>24)cp_rounded(c,(cp_rect){r.x+border_w,r.y+border_w,r.w-2.0f*border_w,r.h-2.0f*border_w},fmaxf(0.0f,rad-border_w),bg);
+    }else if(bg>>24){cp_rounded(c,r,rad,bg);}
+}
+void cp_field_frame(cp_ui *u,cp_canvas *c,cp_rect r,float hover,float focus,float ring,bool invalid){
+    if(!u||!c||!rect_valid(r))return;cp_theme t=u->theme;
+    uint32_t border=invalid?cp_tone_color(u,CP_DANGER):cp_control_mix(cp_control_mix(t.border,t.border_strong,clampf(hover,0.0f,1.0f)),t.accent,clampf(focus,0.0f,1.0f));
+    if(ring>0.0f){uint32_t rc=invalid?cp_control_alpha(cp_tone_color(u,CP_DANGER),((t.ring>>24)/255.0f)*ring):cp_control_alpha(t.ring,ring);cp_rounded(c,(cp_rect){r.x-3.0f,r.y-3.0f,r.w+6.0f,r.h+6.0f},t.radius+3.0f,rc);}
+    cp_rounded_box(c,r,t.radius,1.0f,t.surface,border);
+}
 typedef struct {cp_ui *ui;cp_rect rect;cp_control_painter paint;void *user;} visual_call;
 static void paint_layer(cp_canvas *c,void *user){visual_call *call=user;call->paint(call->ui,c,call->rect,call->user);}
 static void layer_drop(void *data,void *user){(void)user;cp_layer_dispose(data);}
@@ -46,7 +84,7 @@ static void checkbox_paint(cp_ui *u,cp_canvas *c,cp_rect r,void *user){check_pai
 bool cp_checkbox_ex(cp_ui *u,uint64_t id,cp_rect r,const char *label,bool *value,cp_checkbox_options options){
     if(!u||!value||!label||!rect_valid(r))return false;bool disabled=u->disabled;u->disabled|=options.disabled;cp_response response=cp_respond(u,id,r);if(response.clicked)*value=options.indeterminate||!*value;bool mixed=options.indeterminate&&!response.clicked;
     cp_access_put_resolved(u,(cp_access_node){response.id,u->popup_scope,CP_ACCESS_CHECKBOX,r,label,"",0,0,0,(*value?CP_ACCESS_CHECKED:0)|(mixed?CP_ACCESS_MIXED:0)});
-    check_paint p={label,cp_animate_value(u,sub(id,1),*value||mixed?1.f:0.f,cp_motion_make(u->theme.motion)),cp_animate_value(u,sub(id,2),mixed?1.f:0.f,cp_motion_make(u->theme.motion)),cp_control_fade(u,sub(id,3),response.hovered),cp_control_fade(u,sub(id,4),response.focused)};
+    check_paint p={label,cp_animate_value(u,sub(id,1),*value||mixed?1.f:0.f,cp_motion_make(u->theme.motion)),cp_animate_value(u,sub(id,2),mixed?1.f:0.f,cp_motion_make(u->theme.motion)),cp_control_fade(u,sub(id,3),response.hovered),cp_control_fade(u,sub(id,4),response.focused&&u->focus_visible)};
     cp_control_visual(u,id,r,u->disabled?u->theme.disabled_opacity:1,checkbox_paint,&p);u->disabled=disabled;return response.clicked;
 }
 static void bounds(double *lo,double *hi){if(isnan(*lo)&&isnan(*hi))*lo=*hi=0;else if(isnan(*lo))*lo=*hi;else if(isnan(*hi))*hi=*lo;if(*lo>*hi){double t=*lo;*lo=*hi;*hi=t;}}
@@ -70,14 +108,14 @@ static input slider_input(cp_ui *u,uint64_t id,cp_rect r){input i={0};i.response
 }
 static int arrow(uint32_t key){return key==CP_KEY_LEFT||key==CP_KEY_DOWN?-1:key==CP_KEY_RIGHT||key==CP_KEY_UP?1:0;}
 static float fraction(double value,double lo,double hi){double at=(value-lo)/(hi-lo);return isfinite(at)?(float)fmin(1,fmax(0,at)):0;}
-typedef struct {float low,high,ring_low,ring_high;bool range,disabled,hover,focus_high;} slider_paint;
-static void thumb(cp_canvas *c,cp_theme t,float x,float y,float ring,bool hover,bool disabled){uint32_t accent=disabled?t.border_strong:t.accent;cp_rect r={x-8,y-8,16,16};if(ring>0)cp_rounded(c,(cp_rect){r.x-3,r.y-3,22,22},11,cp_control_alpha(t.ring,ring));cp_rounded(c,r,8,accent);float inset=hover?2.f:3.f;cp_rounded(c,(cp_rect){r.x+inset,r.y+inset,r.w-2*inset,r.h-2*inset},8-inset,t.surface);}
+typedef struct {float low,high,ring_low,ring_high,hover;bool range,disabled,focus_high;} slider_paint;
+static void thumb(cp_canvas *c,cp_theme t,float x,float y,float ring,float hover,bool disabled){uint32_t accent=disabled?t.border_strong:t.accent;cp_rect r={x-8,y-8,16,16};if(ring>0)cp_rounded(c,(cp_rect){r.x-3,r.y-3,22,22},11,cp_control_alpha(t.ring,ring));cp_rounded(c,r,8,accent);float inset=3.0f-hover;cp_rounded(c,(cp_rect){r.x+inset,r.y+inset,r.w-2*inset,r.h-2*inset},8-inset,t.surface);}
 static void slider_painter(cp_ui *u,cp_canvas *c,cp_rect r,void *user){slider_paint *p=user;cp_theme t=u->theme;uint32_t accent=p->disabled?t.border_strong:t.accent;float cy=r.y+r.h*.5f,x0=r.x+8+p->low*fmaxf(1,r.w-16),x1=r.x+8+p->high*fmaxf(1,r.w-16);cp_rounded(c,(cp_rect){r.x,cy-3,r.w,6},3,t.hover);
     cp_rounded(c,(cp_rect){p->range?x0:r.x,cy-3,p->range?fmaxf(0,x1-x0):fmaxf(0,x0-r.x),6},3,accent);
     if(p->range){if(p->focus_high){thumb(c,t,x0,cy,p->ring_low,p->hover,p->disabled);thumb(c,t,x1,cy,p->ring_high,p->hover,p->disabled);}else{thumb(c,t,x1,cy,p->ring_high,p->hover,p->disabled);thumb(c,t,x0,cy,p->ring_low,p->hover,p->disabled);}}else thumb(c,t,x0,cy,p->ring_low,p->hover,p->disabled);
 }
 static void describe_slider(cp_ui *u,uint64_t resolved,cp_rect r,const char *label,double value,double lo,double hi,double step){cp_access_put_resolved(u,(cp_access_node){resolved,u->popup_scope,CP_ACCESS_SLIDER,r,label?label:"Slider","",value,lo,hi,0});cp_access_set_details(u,resolved,(cp_access_details){.step=step>0?step:0});}
-static void draw_slider(cp_ui *u,uint64_t id,cp_rect r,float at,cp_response response){slider_paint p={.low=at,.disabled=u->disabled,.hover=response.hovered||response.pressed};p.ring_low=cp_control_fade(u,sub(id,9),response.focused);cp_control_visual(u,id,r,1,slider_painter,&p);}
+static void draw_slider(cp_ui *u,uint64_t id,cp_rect r,float at,cp_response response){slider_paint p={.low=at,.disabled=u->disabled,.hover=cp_control_fade(u,sub(id,10),response.hovered||response.pressed)};p.ring_low=cp_control_fade(u,sub(id,9),response.focused&&u->focus_visible);cp_control_visual(u,id,r,1,slider_painter,&p);}
 bool cp_slider_ex(cp_ui *u,uint64_t id,cp_rect r,double *value,double lo,double hi,cp_slider_options o){
     if(!u||!value||!rect_valid(r))return false;bounds(&lo,&hi);bool disabled=u->disabled;u->disabled|=o.disabled;input in=slider_input(u,id,r);double previous=*value,next=previous,step=o.step>0?o.step:o.integer?1:0;
     for(size_t n=0;n<in.count;n++){uint32_t key=in.keys[n];int dir=arrow(key);if(key==CP_KEY_HOME)next=lo;else if(key==CP_KEY_END)next=hi;else if(dir){next=clamped(next+dir*(step>0?step:(hi-lo)/100),lo,hi);if(o.integer)next=clamped(round(next),lo,hi);}}
@@ -111,7 +149,7 @@ bool cp_range_slider_ex(cp_ui *u,uint64_t id,cp_rect r,double *low,double *high,
         if(in->pointer){double at=clampf((u->input.mouse_x-r.x-8)/fmaxf(1,r.w-16),0,1);*v=clamped(cp_slider_value_at(lo,hi,step,o.integer,at),min,max);action=true;}
         if(in->enabled&&u->input.access_setvalue==in->response.id&&isfinite(u->input.access_number)){*v=clamped(o.integer?round(u->input.access_number):u->input.access_number,min,max);action=true;}}
     describe_slider(u,ia.response.id,ia.response.rect,o.label?o.label:"Lower value",a,lo,b,step);describe_slider(u,ib.response.id,ib.response.rect,o.label?o.label:"Upper value",b,a,hi,step);
-    slider_paint p={.low=fraction(a,lo,hi),.high=fraction(b,lo,hi),.range=true,.disabled=u->disabled,.hover=ia.response.hovered||ib.response.hovered,.focus_high=ib.response.focused};p.ring_low=cp_control_fade(u,sub(id,11),ia.response.focused);p.ring_high=cp_control_fade(u,sub(id,12),ib.response.focused);cp_control_visual(u,id,r,1,slider_painter,&p);u->disabled=disabled;
+    slider_paint p={.low=fraction(a,lo,hi),.high=fraction(b,lo,hi),.hover=cp_control_fade(u,sub(id,13),ia.response.hovered||ib.response.hovered),.range=true,.disabled=u->disabled,.focus_high=ib.response.focused};p.ring_low=cp_control_fade(u,sub(id,11),ia.response.focused&&u->focus_visible);p.ring_high=cp_control_fade(u,sub(id,12),ib.response.focused&&u->focus_visible);cp_control_visual(u,id,r,1,slider_painter,&p);u->disabled=disabled;
     bool changed=action&&(!same(a,previous_a)||!same(b,previous_b));if(changed){*low=a;*high=b;u->repaint=true;}return changed;
 }
 /* Integer range sliders keep values and offsets in the stored type. As in
@@ -129,7 +167,7 @@ bool cp_range_slider_##NAME(cp_ui *u,uint64_t id,cp_rect r,TYPE *low,TYPE *high,
         if(in->pointer){double at=clampf((u->input.mouse_x-r.x-8)/fmaxf(1,r.w-16),0,1);*v=AT(lo,hi,step,at);if(*v<min)*v=min;if(*v>max)*v=max;action=true;} \
         if(in->enabled&&u->input.access_setvalue==in->response.id&&isfinite(u->input.access_number)){*v=FROM_DOUBLE(u->input.access_number);if(*v<min)*v=min;if(*v>max)*v=max;action=true;}} \
     describe_slider(u,ia.response.id,ia.response.rect,o.label?o.label:"Lower value",(double)a,(double)lo,(double)b,(double)step);describe_slider(u,ib.response.id,ib.response.rect,o.label?o.label:"Upper value",(double)b,(double)a,(double)hi,(double)step); \
-    slider_paint p={.low=FRACTION(a,lo,hi),.high=FRACTION(b,lo,hi),.range=true,.disabled=u->disabled,.hover=ia.response.hovered||ib.response.hovered,.focus_high=ib.response.focused};p.ring_low=cp_control_fade(u,sub(id,11),ia.response.focused);p.ring_high=cp_control_fade(u,sub(id,12),ib.response.focused);cp_control_visual(u,id,r,1,slider_painter,&p);u->disabled=disabled; \
+    slider_paint p={.low=FRACTION(a,lo,hi),.high=FRACTION(b,lo,hi),.hover=cp_control_fade(u,sub(id,13),ia.response.hovered||ib.response.hovered),.range=true,.disabled=u->disabled,.focus_high=ib.response.focused};p.ring_low=cp_control_fade(u,sub(id,11),ia.response.focused&&u->focus_visible);p.ring_high=cp_control_fade(u,sub(id,12),ib.response.focused&&u->focus_visible);cp_control_visual(u,id,r,1,slider_painter,&p);u->disabled=disabled; \
     bool changed=action&&(a!=previous_a||b!=previous_b);if(changed){*low=a;*high=b;u->repaint=true;}return changed; \
 }
 INTEGER_RANGE(i64,int64_t,i64_fraction,i64_step,cp_slider_i64_value_at,i64_from_double)
@@ -137,8 +175,19 @@ INTEGER_RANGE(u64,uint64_t,u64_fraction,u64_step,cp_slider_u64_value_at,u64_from
 #undef INTEGER_RANGE
 
 typedef struct {const char *label,*icon;float on,hover,ring;bool outline,icon_only;cp_control_size size;} toggle_paint;
-static void toggle_painter(cp_ui *u,cp_canvas *c,cp_rect r,void *user){toggle_paint *p=user;cp_theme t=u->theme;uint32_t bg=cp_control_mix(t.hover&0xffffff,t.hover,p->hover);bg=cp_control_mix(bg,t.secondary,p->on);cp_rounded(c,r,t.radius,bg);if(p->outline)cp_control_stroke(c,(cp_rect){r.x+.5f,r.y+.5f,r.w-1,r.h-1},t.radius-.5f,1,t.border_strong);if(p->ring>0)cp_control_stroke(c,(cp_rect){r.x-2,r.y-2,r.w+4,r.h+4},t.radius+2,2,cp_control_alpha(t.ring,p->ring));uint32_t fg=cp_control_mix(t.muted,t.text,fmaxf(p->on,p->hover));float font=p->size==CP_SIZE_SMALL?t.font_size_sm:p->size==CP_SIZE_LARGE?t.font_size+1:t.font_size,icon=font+2,gap=t.spacing*.75f,w=0;if(!p->icon_only&&u->text_backend)w=u->text_backend(u->text_user,c,r,p->label,font,fg,false);float extras=p->icon?icon+(p->icon_only?0:gap):0;w=fminf(w,fmaxf(0,r.w-16-extras));float x=r.x+(r.w-w-extras)*.5f;if(p->icon){cp_icon_draw(c,cp_icon_find(p->icon),(cp_rect){x,r.y+(r.h-icon)*.5f,icon,icon},fg);x+=icon+gap;}if(!p->icon_only)cp_control_text(u,c,(cp_rect){x,r.y,w,r.h},p->label,font,fg);}
-bool cp_toggle_ex(cp_ui *u,uint64_t id,cp_rect r,const char *label,bool *value,cp_toggle_options o){if(!u||!value||!label||!rect_valid(r))return false;bool disabled=u->disabled;u->disabled|=o.disabled;cp_response response=cp_respond(u,id,r);if(response.clicked)*value=!*value;cp_access_put_resolved(u,(cp_access_node){response.id,u->popup_scope,CP_ACCESS_CHECKBOX,r,label,"",0,0,0,*value?CP_ACCESS_CHECKED:0});toggle_paint p={label,o.icon,cp_animate_value(u,sub(id,21),*value?1.f:0.f,cp_motion_make(u->theme.motion)),cp_animate_value(u,sub(id,22),response.hovered?1.f:0.f,cp_motion_make(u->theme.motion)),cp_control_fade(u,sub(id,23),response.focused),o.outline,o.icon_only&&o.icon,o.size};cp_control_visual(u,id,r,u->disabled?u->theme.disabled_opacity:1,toggle_painter,&p);u->disabled=disabled;return response.clicked;}
+static void toggle_painter(cp_ui *u,cp_canvas *c,cp_rect r,void *user){toggle_paint *p=user;cp_theme t=u->theme;uint32_t bg=cp_control_mix(t.hover&0xffffff,t.hover,p->hover);bg=cp_control_mix(bg,t.secondary,p->on);cp_rounded_box(c,r,t.radius,p->outline?1.0f:0.0f,bg,p->outline?t.border_strong:0);if(p->ring>0)cp_control_stroke(c,(cp_rect){r.x-2,r.y-2,r.w+4,r.h+4},t.radius+2,2,cp_control_alpha(t.ring,p->ring));uint32_t fg=cp_control_mix(t.muted,t.text,fmaxf(p->on,p->hover));float font=p->size==CP_SIZE_SMALL?t.font_size_sm:p->size==CP_SIZE_LARGE?t.font_size+1:t.font_size,icon=font+2,gap=t.spacing*.75f,w=0;if(!p->icon_only&&u->text_backend)w=u->text_backend(u->text_user,c,r,p->label,font,fg,false);float extras=p->icon?icon+(p->icon_only?0:gap):0;w=fminf(w,fmaxf(0,r.w-16-extras));float x=r.x+(r.w-w-extras)*.5f;if(p->icon){cp_icon_draw_snapped(c,cp_icon_find(p->icon),(cp_rect){x,r.y+(r.h-icon)*.5f,icon,icon},fg);x+=icon+gap;}if(!p->icon_only)cp_control_text(u,c,(cp_rect){x,r.y,w,r.h},p->label,font,fg);}
+bool cp_toggle_ex(cp_ui *u,uint64_t id,cp_rect r,const char *label,bool *value,cp_toggle_options o){if(!u||!value||!label||!rect_valid(r))return false;bool disabled=u->disabled;u->disabled|=o.disabled;cp_response response=cp_respond(u,id,r);if(response.clicked)*value=!*value;cp_access_put_resolved(u,(cp_access_node){response.id,u->popup_scope,CP_ACCESS_CHECKBOX,r,label,"",0,0,0,*value?CP_ACCESS_CHECKED:0});toggle_paint p={label,o.icon,cp_animate_value(u,sub(id,21),*value?1.f:0.f,cp_motion_make(u->theme.motion)),cp_animate_value(u,sub(id,22),response.hovered?1.f:0.f,cp_motion_make(u->theme.motion)),cp_control_fade(u,sub(id,23),response.focused&&u->focus_visible),o.outline,o.icon_only&&o.icon,o.size};cp_control_visual(u,id,r,u->disabled?u->theme.disabled_opacity:1,toggle_painter,&p);u->disabled=disabled;return response.clicked;}
+cp_size cp_toggle_size(cp_ui *u,const char *label,cp_toggle_options o){
+    if(!u)return (cp_size){0,0};
+    cp_theme t=u->theme;float h=cp_control_height(t,o.size);
+    float font=o.size==CP_SIZE_SMALL?t.font_size_sm:o.size==CP_SIZE_LARGE?t.font_size+1.0f:t.font_size;
+    float icon=font+2.0f,gap=t.spacing*0.75f;bool icon_only=o.icon_only&&o.icon;
+    if(icon_only)return (cp_size){h,h};
+    float tw=(label&&u->text_backend)?u->text_backend(u->text_user,u->canvas,(cp_rect){0,0,10000,h},label,font,t.text,false):(label?(float)strlen(label)*font*0.5f:0.0f);
+    float px=t.spacing*(o.size==CP_SIZE_SMALL?1.25f:o.size==CP_SIZE_LARGE?2.25f:1.75f)*(10.0f/14.0f);
+    float extras=o.icon?(icon+gap):0.0f;
+    return (cp_size){ceilf(px*2.0f+extras+fmaxf(tw,0.0f)),h};
+}
 void cp_progress_ex(cp_ui *u,uint64_t id,cp_rect r,double value,const char *label){if(!u||!rect_valid(r))return;double f=isnan(value)?0:fmin(1,fmax(0,value));cp_rounded(u->canvas,r,r.h*.5f,u->theme.hover);if(f>0)cp_rounded(u->canvas,(cp_rect){r.x,r.y,fmaxf(r.h,r.w*(float)f),r.h},r.h*.5f,u->theme.accent);cp_access_put(u,id,CP_ACCESS_PROGRESS,r,label?label:"Progress","",f,0,1,CP_ACCESS_READONLY);}
 
 /* The edit buffer is independent of the value: incomplete/invalid focused
@@ -171,7 +220,9 @@ static bool number_parse(const char *text,number_value *v,int kind){char trimmed
 static bool number_button(cp_ui *u,uint64_t id,cp_rect rect,bool up,number_value *value,number_value lo,number_value hi,double step,uint64_t integer_step,int kind,cp_control_size size){
     bool at_end=kind==1?(up?value->i>=hi.i:value->i<=lo.i):kind==2?(up?value->u>=hi.u:value->u<=lo.u):(up?value->f>=hi.f:value->f<=lo.f);
     cp_button_options options={.size=size,.icon=up?"Plus":"Minus",.icon_only=true,.disabled=at_end};
-    if(!cp_button_ex(u,sub(id,up?2:1),rect,up?u->locale.increase:u->locale.decrease,options))return false;
+    bool clicked=cp_button_ex(u,sub(id,up?2:1),rect,up?u->locale.increase:u->locale.decrease,options);
+    cp_tooltip(u,sub(id,up?0x6e7431:0x6e7430),rect,up?u->locale.increase:u->locale.decrease,0.5f);
+    if(!clicked)return false;
     *value=number_clamp(number_add(*value,up?1:-1,step,integer_step,kind),lo,hi,kind);return true;
 }
 static bool number_widget(cp_ui *u,uint64_t id,cp_rect r,number_value *value,number_value lo,number_value hi,uint64_t integer_step,int kind,cp_number_options o){

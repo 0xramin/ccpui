@@ -16,7 +16,7 @@ bool cp_row_selection_range(cp_row_selection *,size_t first,size_t end,bool repl
 bool cp_row_selection_clear(cp_row_selection *);
 /* Returns next selected row >= from, or SIZE_MAX. */
 size_t cp_row_selection_next(const cp_row_selection *,size_t from);
-typedef struct {cp_sort *sort;size_t *selected;cp_row_selection *selection;float *column_widths;size_t width_count;bool striped;} cp_table_options;
+typedef struct {cp_sort *sort;size_t *selected;cp_row_selection *selection;float *column_widths;size_t width_count;bool striped;float *scroll_x;} cp_table_options;
 typedef struct {bool changed,sort_changed,widths_changed;size_t clicked,secondary,activated,hovered;} cp_table_result;
 cp_table_options cp_table_default_options(void);
 /* SIZE_MAX means no current row in selected/results. Sorting stays in the app.

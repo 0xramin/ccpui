@@ -27,6 +27,15 @@ typedef struct {
     cp_editor *selection;size_t editor_cap;
     bool dragging,moved;float press_x,press_y;size_t press_byte;
     cp_font_desc base;float size;uint32_t color;bool ellipsis;float ellipsis_width,ellipsis_x,ellipsis_y;
+    bool text_cached,layout_cached;
+    float cached_x,cached_y,cached_w,cached_height,cached_size,cached_scale;
+    cp_font_desc cached_base;
+    bool cached_wrap,cached_truncate,cached_word_break;
+    size_t cached_line_clamp;
+    cp_text_align cached_align;
+    uint64_t cached_text_rev,cached_trans_rev;
+    cp_text_backend cached_text_backend;
+    void *cached_text_user;
 } rich;
 static uint64_t sub(uint64_t a,uint64_t b){uint64_t id=cp_id_u64(a,b);return id?id:1;}
 static bool reserve(void **p,size_t *capacity,size_t need,size_t item){
@@ -61,6 +70,24 @@ static float width(cp_ui *u,rich *w,size_t from,size_t to){
 }
 static size_t code_at(const rich *w,size_t byte){
     size_t a=0,b=w->code_count;while(a<b){size_t m=a+(b-a)/2;if(w->offsets[m]<byte)a=m+1;else b=m;}return a;
+}
+static bool runs_validate_and_match(rich *w,const cp_rich_run *runs,size_t count,bool *valid_out){
+    for(size_t i=0;i<count;i++){
+        if(!runs[i].text||runs[i].kind<CP_RICH_TEXT||runs[i].kind>CP_RICH_TAG||(runs[i].font_weight&&(runs[i].font_weight<1||runs[i].font_weight>1000))){
+            *valid_out=false;return false;
+        }
+    }
+    *valid_out=true;
+    if(!w->text_cached||w->span_count!=count)return false;
+    for(size_t i=0;i<count;i++){
+        const span *s=w->spans+i;const cp_rich_run *r=runs+i;
+        if(s->kind!=r->kind||s->flags!=r->flags||s->color!=r->color||s->font_weight!=r->font_weight||
+           s->mono!=r->mono||s->background!=r->background||s->has_background!=r->has_background||s->has_color!=r->has_color)return false;
+        size_t n=strlen(r->text);
+        if(n!=s->end-s->start||memcmp(w->text+s->start,r->text,n))return false;
+    }
+    for(size_t i=0;i<count;i++)w->spans[i].key=runs[i].key;
+    return true;
 }
 static bool build_text(cp_ui *u,rich *w,const cp_rich_run *runs,size_t count){
     size_t length=0;
@@ -163,8 +190,8 @@ static void rich_painter(cp_ui *u,cp_canvas *canvas,cp_rect local,void *user){
         uint32_t color=(run->has_color||run->color)?run->color:run->flags&CP_RICH_MUTED?u->theme.muted:run->kind==CP_RICH_LINK?cp_control_mix(u->theme.accent,u->theme.accent_hover,run->hover):run->kind==CP_RICH_TAG?u->theme.text:w->color;
         if(u->text_backend)u->text_backend(u->text_user,canvas,ink,text,w->size,color,true);
         float underline=run->flags&CP_RICH_UNDERLINE?1.f:run->kind==CP_RICH_LINK?run->hover:0.f,thickness=fmaxf(w->size/14,1);
-        if(underline>0)cp_fill_rect(canvas,(cp_rect){ink.x,ink.y+height-3,ink.w,thickness},cp_control_alpha(color,underline));
-        if(run->flags&CP_RICH_STRIKE)cp_fill_rect(canvas,(cp_rect){ink.x,ink.y+height*.5f,ink.w,thickness},color);
+        if(underline>0)cp_fill_rect(canvas,cp_snap_rule((cp_rect){ink.x,ink.y+height-3,ink.w,thickness},canvas->scale),cp_control_alpha(color,underline));
+        if(run->flags&CP_RICH_STRIKE)cp_fill_rect(canvas,cp_snap_rule((cp_rect){ink.x,ink.y+height*.5f,ink.w,thickness},canvas->scale),color);
     }
     /* Rings are on top of every glyph and background, one per visible piece. */
     for(size_t i=0;i<w->piece_count;i++){
@@ -180,7 +207,43 @@ cp_rich_result cp_rich_text(cp_ui *u,uint64_t id,cp_rect r,const cp_rich_run *ru
     rich *w=state(u,id);if(!w)return result;w->base=u->font;w->color=(options.has_color||options.color)?options.color:u->theme.text;w->size=options.size>0?options.size:u->theme.font_size;
     float height=options.line_height>0?options.line_height:w->size*1.5f;
     if(!isfinite(w->size)||!isfinite(height)||height<=0||w->size<=0)return result;
-    if(!build_text(u,w,runs,count)||!layout(u,w,r,options,height)){u->failed=true;cp_set_font(u,w->base.family,w->base.weight,w->base.italic);return result;}
+    bool runs_valid=false;bool text_same=runs_validate_and_match(w,runs,count,&runs_valid);
+    if(!runs_valid){u->failed=true;cp_set_font(u,w->base.family,w->base.weight,w->base.italic);return result;}
+    if(!text_same){
+        w->text_cached=w->layout_cached=false;
+        if(!build_text(u,w,runs,count)){u->failed=true;cp_set_font(u,w->base.family,w->base.weight,w->base.italic);return result;}
+        w->text_cached=true;
+    }
+    bool layout_same=text_same&&w->layout_cached&&
+        w->cached_w==r.w&&w->cached_height==height&&w->cached_size==w->size&&
+        w->cached_scale==u->canvas->scale&&
+        w->cached_text_rev==u->text_revision&&w->cached_trans_rev==u->translation_revision&&
+        w->cached_word_break==u->word_break&&
+        w->cached_text_backend==u->text_backend&&w->cached_text_user==u->text_user&&
+        w->cached_wrap==options.wrap&&w->cached_truncate==options.truncate&&
+        w->cached_line_clamp==options.line_clamp&&w->cached_align==options.align&&
+        w->cached_base.weight==w->base.weight&&w->cached_base.italic==w->base.italic&&
+        !strcmp(w->cached_base.family,w->base.family);
+    if(layout_same){
+        if(r.x!=w->cached_x||r.y!=w->cached_y){
+            float dx=r.x-w->cached_x,dy=r.y-w->cached_y;
+            for(size_t i=0;i<w->piece_count;i++){w->pieces[i].x+=dx;w->pieces[i].y+=dy;}
+            if(w->ellipsis){w->ellipsis_x+=dx;w->ellipsis_y+=dy;}
+            w->cached_x=r.x;w->cached_y=r.y;
+        }
+    }else{
+        w->layout_cached=false;
+        if(!layout(u,w,r,options,height)){u->failed=true;cp_set_font(u,w->base.family,w->base.weight,w->base.italic);return result;}
+        w->cached_x=r.x;w->cached_y=r.y;w->cached_w=r.w;w->cached_height=height;w->cached_size=w->size;
+        w->cached_scale=u->canvas->scale;
+        w->cached_text_rev=u->text_revision;w->cached_trans_rev=u->translation_revision;
+        w->cached_word_break=u->word_break;
+        w->cached_text_backend=u->text_backend;w->cached_text_user=u->text_user;
+        w->cached_wrap=options.wrap;w->cached_truncate=options.truncate;
+        w->cached_line_clamp=options.line_clamp;w->cached_align=options.align;
+        w->cached_base=w->base;
+        w->layout_cached=true;
+    }
     size_t visible=w->line_count;if(options.line_clamp&&visible>options.line_clamp)visible=options.line_clamp;
     result.lines=visible;result.height=(float)visible*height;
     for(size_t i=0;i<visible;i++)result.width=fmaxf(result.width,w->lines[i].width);
@@ -192,7 +255,7 @@ cp_rich_result cp_rich_text(cp_ui *u,uint64_t id,cp_rect r,const cp_rich_run *ru
         span *s=w->spans+run;if(s->kind!=CP_RICH_LINK&&s->kind!=CP_RICH_TAG)continue;
         cp_rect bounds={0};bool over=false;
         for(size_t i=0;i<w->piece_count;i++){piece *p=w->pieces+i;if(p->run!=run||p->line>=visible)continue;cp_rect part=seen(u,(cp_rect){p->x,p->y,p->width,height},r);if(part.w>0&&part.h>0){bounds=join(bounds,part);over|=inside(part,u->input.mouse_x,u->input.mouse_y);}}
-        if(bounds.w<=0)continue;uint64_t key=sub(id,run+1);cp_cursor saved_cursor=u->cursor;bool saved_press=u->input.pressed;if(!over)u->input.pressed=false;cp_response response=cp_respond(u,key,bounds);u->input.pressed=saved_press;if(!over)u->cursor=saved_cursor;any_focus|=response.focused;link_hover|=response.hovered&&over;s->hover=cp_animate_value(u,sub(key,UINT64_C(0x686f766572)),response.hovered&&over?1.f:0.f,cp_motion_make(u->theme.motion));s->ring=cp_control_fade(u,sub(key,UINT64_C(0x72696e67)),response.focused);s->pressed=response.pressed;if(u->disabled){s->hover=s->ring=0;s->pressed=false;}
+        if(bounds.w<=0)continue;uint64_t key=sub(id,run+1);cp_cursor saved_cursor=u->cursor;bool saved_press=u->input.pressed;if(!over)u->input.pressed=false;cp_response response=cp_respond(u,key,bounds);u->input.pressed=saved_press;if(!over)u->cursor=saved_cursor;any_focus|=response.focused;link_hover|=response.hovered&&over;s->hover=cp_animate_value(u,sub(key,UINT64_C(0x686f766572)),response.hovered&&over?1.f:0.f,cp_motion_make(u->theme.motion));s->ring=cp_control_fade(u,sub(key,UINT64_C(0x72696e67)),response.focused&&u->focus_visible);s->pressed=response.pressed;if(u->disabled){s->hover=s->ring=0;s->pressed=false;}
         cp_access_put_resolved(u,(cp_access_node){response.id,resolved,CP_ACCESS_LINK,bounds,runs[run].text,"",0,0,0,options.selectable?CP_ACCESS_SELECTABLE:0});
         if(!long_press&&response.clicked&&(over||u->input.access_invoke==response.id||(response.focused&&u->input.activate))&&!w->moved)result.clicked_key=s->key;
         if(over&&u->input.pressed&&u->active==response.id)link_pressed=true;

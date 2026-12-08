@@ -28,6 +28,7 @@ bool cp_number_input_i64(cp_ui *,uint64_t id,cp_rect,int64_t *,int64_t minimum,i
 bool cp_number_input_u64(cp_ui *,uint64_t id,cp_rect,uint64_t *,uint64_t minimum,uint64_t maximum,uint64_t step,cp_number_options);
 typedef struct {bool outline,disabled,icon_only;const char *icon;cp_control_size size;} cp_toggle_options;
 bool cp_toggle_ex(cp_ui *,uint64_t id,cp_rect,const char *,bool *,cp_toggle_options);
+cp_size cp_toggle_size(cp_ui *,const char *,cp_toggle_options);
 void cp_progress_ex(cp_ui *,uint64_t id,cp_rect,double fraction,const char *label);
 #ifdef __cplusplus
 }

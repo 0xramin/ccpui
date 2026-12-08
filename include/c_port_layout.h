@@ -8,7 +8,7 @@ typedef enum {CP_FIT,CP_GROW,CP_FIXED,CP_PERCENT} cp_sizing_kind;
 typedef struct {cp_sizing_kind kind;float value;} cp_sizing;
 typedef enum {CP_ROW,CP_COLUMN,CP_STACK} cp_direction;
 typedef enum {CP_START,CP_CENTER,CP_END,CP_BETWEEN,CP_STRETCH,CP_BASELINE,CP_AROUND,CP_EVENLY} cp_align;
-typedef enum {CP_TOP,CP_RIGHT,CP_BOTTOM,CP_LEFT} cp_side;
+
 typedef struct {float left,right,top,bottom;} cp_edges;
 typedef enum {CP_IN_FLOW,CP_AT,CP_WINDOW_CENTER,CP_WINDOW_FILL,CP_WINDOW_EDGE,CP_ANCHORED,CP_PIN_RIGHT,CP_PIN_BOTTOM} cp_place_kind;
 typedef struct {cp_place_kind kind;cp_rect anchor;cp_side side;cp_align align;float x,y;} cp_place;
@@ -57,6 +57,16 @@ bool cp_boxes_layout(cp_boxes *);
 const cp_box_node *cp_box_get(const cp_boxes *,uint32_t);
 /* The next stage can update leaf content_h after text wrapping following widths(). */
 bool cp_box_content_height(cp_boxes *,uint32_t,float);
+cp_boxes *cp_ui_boxes(cp_ui *);
+void cp_ui_boxes_dispose(cp_ui *);
+bool cp_ui_boxes_begin(cp_ui *,cp_rect bounds);
+uint32_t cp_ui_box_open(cp_ui *,cp_box_style);
+bool cp_ui_box_close(cp_ui *);
+uint32_t cp_ui_box_leaf(cp_ui *,cp_box_style,float width,float height);
+uint32_t cp_ui_box_text(cp_ui *,cp_box_style,const char *utf8,float font_size,float line_height);
+bool cp_ui_boxes_layout(cp_ui *);
+cp_rect cp_ui_box_rect(const cp_ui *,uint32_t);
+cp_rect cp_ui_box_clip(const cp_ui *,uint32_t);
 #ifdef __cplusplus
 }
 #endif

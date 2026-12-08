@@ -71,7 +71,7 @@ static bool path_add(cp_paths *p,IShellItem *item){
 }
 cp_dialog_result cp_file_dialog(const cp_dialog_desc *d,cp_paths *out){
     if(!d||!out||d->kind<CP_OPEN_FILE||d->kind>CP_SAVE_FILE||d->filter_count>UINT_MAX||(!d->filters&&d->filter_count))return CP_DIALOG_ERROR;
-    *out=(cp_paths){0};HRESULT init=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);if(FAILED(init))return CP_DIALOG_ERROR;
+    *out=(cp_paths){0};HRESULT init=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);bool uninit=SUCCEEDED(init);if(FAILED(init)&&init!=RPC_E_CHANGED_MODE)return CP_DIALOG_ERROR;
     IFileDialog *dialog=NULL;bool save=d->kind==CP_SAVE_FILE;
     HRESULT hr=CoCreateInstance(save?&CLSID_FileSaveDialog:&CLSID_FileOpenDialog,NULL,CLSCTX_INPROC_SERVER,&IID_IFileDialog,(void **)&dialog);
     DWORD options=FOS_FORCEFILESYSTEM|FOS_NOCHANGEDIR|(save?FOS_OVERWRITEPROMPT:FOS_PATHMUSTEXIST);
@@ -103,7 +103,7 @@ cp_dialog_result cp_file_dialog(const cp_dialog_desc *d,cp_paths *out){
         if(SUCCEEDED(hr)&&ok&&out->count)result=CP_DIALOG_OK;
     }
     if(filters){for(size_t i=0;i<d->filter_count;i++){free((void *)filters[i].pszName);free((void *)filters[i].pszSpec);}free(filters);}
-    free(title);free(filename);free(directory);if(dialog)IFileDialog_Release(dialog);CoUninitialize();
+    free(title);free(filename);free(directory);if(dialog)IFileDialog_Release(dialog);if(uninit)CoUninitialize();
     if(result!=CP_DIALOG_OK)cp_paths_free(out);return result;
 }
 bool cp_system_dark(void){

@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <shobjidl.h>
 #include <math.h>
+#include <stdlib.h>
 #include "window_shell.h"
 HICON cp_taskbar_badge_icon(const wchar_t *text,int size,uint32_t fill,uint32_t ink){
     if(!text||size<8||size>256)return NULL;
@@ -25,7 +26,7 @@ HICON cp_taskbar_badge_icon(const wchar_t *text,int size,uint32_t fill,uint32_t 
         unsigned alpha=(unsigned)roundf(a*255),glyph=(pixels[y*size+x]>>8)&255;uint32_t out=alpha<<24;
         for(unsigned shift=0;shift<=16;shift+=8){unsigned color=((((fill>>shift)&255)*(255-glyph)+((ink>>shift)&255)*glyph)+127)/255;out|=((color*alpha+127)/255)<<shift;}pixels[y*size+x]=out;
     }
-    mask=CreateBitmap(size,size,1,1,NULL);if(mask){ICONINFO ii={TRUE,0,0,mask,image};icon=CreateIconIndirect(&ii);}
+    size_t mask_bytes=(size_t)((size+15)/16)*2*(size_t)size;void *zero=calloc(1,mask_bytes);mask=zero?CreateBitmap(size,size,1,1,zero):NULL;free(zero);if(mask){ICONINFO ii={TRUE,0,0,mask,image};icon=CreateIconIndirect(&ii);}
 done:
     if(old_font)SelectObject(dc,old_font);if(font)DeleteObject(font);if(old_bitmap)SelectObject(dc,old_bitmap);if(image)DeleteObject(image);if(mask)DeleteObject(mask);DeleteDC(dc);return icon;
 }

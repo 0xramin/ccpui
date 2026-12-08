@@ -1,6 +1,7 @@
 #include "c_port_widgets.h"
 #include "c_port_draw.h"
 #include "c_port_access.h"
+#include "control_visual.h"
 #include "menu_internal.h"
 #include <math.h>
 #include <string.h>
@@ -100,7 +101,7 @@ uint64_t cp_menu_bar(cp_ui *u,uint64_t id,cp_rect rect,const cp_menu_node *menus
         cp_clip_pop(u->canvas,token.previous_clip);
         for(size_t level=0;level<depth;level++){
             nodes=lists[level];n=counts[level];cp_rect panel=panels[level];float gutter=s->layout[level].height>panel.h-8?12.f:0.f;
-            if(level){cp_shadow(u->canvas,panel,6,8,0x88000000);cp_rounded(u->canvas,panel,6,u->theme.surface);}
+            if(level){cp_shadow(u->canvas,panel,u->theme.radius_lg,16,u->theme.shadow);cp_rounded_box(u->canvas,panel,u->theme.radius_lg,1.0f,u->theme.surface,u->theme.border);}
             size_t selected=s->selected[level];bool keyboard=level+1==depth;
             if(keyboard&&(saved.up||saved.down_key||saved.home||saved.end)){
                 if(saved.home)selected=first(u,nodes,n);else if(saved.end)selected=next(u,nodes,n,0,-1);else selected=next(u,nodes,n,selected,saved.up?-1:1);
@@ -112,7 +113,7 @@ uint64_t cp_menu_bar(cp_ui *u,uint64_t id,cp_rect rect,const cp_menu_node *menus
                 if(top<s->scroll[level])s->scroll[level]=top;
                 if(bottom>s->scroll[level]+panel.h-8)s->scroll[level]=bottom-panel.h+8;
             }
-            cp_scroll_token scroll=cp_scroll_begin(u,sub(id,level+0x7363726f6c6c),(cp_rect){panel.x+4,panel.y+4,panel.w-8,panel.h-8},s->layout[level].height,&s->scroll[level]);
+            cp_scroll_token scroll=cp_scroll_begin_ex(u,sub(id,level+0x7363726f6c6c),(cp_rect){panel.x+4,panel.y+4,panel.w-8,panel.h-8},s->layout[level].height,&s->scroll[level],(cp_scroll_options){.smooth_wheel=true,.overlay_bar=true});
             if(scroll.open){
                 size_t start=cp_menu_layout_first(s->layout+level,scroll.offset);
                 for(size_t row=start;row<n&&s->layout[level].rows[row].top<scroll.offset+panel.h-8;row++){

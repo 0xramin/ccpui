@@ -66,6 +66,19 @@ static void upright_outlines(cp_dw_text *w){
 int main(int argc,char **argv){cp_dw_text *w=cp_dw_text_create();CHECK(w!=NULL);if(!w)return 1;cp_canvas_init(&canvas,pixels,400,200,400,1);cp_clear(&canvas,0xff000000);
     float width=0;CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,360,80},"Hello",24,0xffffffff,false,&width)&&width>30);float measured=width;
     CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,360,80},"Hello",24,0xffffffff,true,&width)&&width==measured);size_t ink=0;for(size_t i=0;i<400*200;i++)if(pixels[i]!=0xff000000)ink++;CHECK(ink>100);
+    cp_clear(&canvas,0xff000000);CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,240,40},"Color cache reuse",18,0xffffffff,true,&width));
+    uint32_t *snap_white=malloc(sizeof pixels);CHECK(snap_white!=NULL);
+    if(snap_white){
+        memcpy(snap_white,pixels,sizeof pixels);
+        cp_text_cache_stats before_color=cp_dw_text_stats(w);
+        cp_clear(&canvas,0xff000000);CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,240,40},"Color cache reuse",18,0xff3b82f6,true,&width));
+        CHECK(memcmp(snap_white,pixels,sizeof pixels)!=0&&count_colors()>20);
+        cp_clear(&canvas,0xff000000);CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,240,40},"Color cache reuse",18,0x80ff5500,true,&width));
+        cp_text_cache_stats after_color=cp_dw_text_stats(w);
+        CHECK(after_color.misses==before_color.misses&&after_color.hits>=before_color.hits+2);
+        CHECK(after_color.glyph_bytes<4*1024*1024);
+        free(snap_white);
+    }
     cp_clear(&canvas,0xff000000);CHECK(cp_dw_text_draw(w,&font,&canvas,(cp_rect){10,10,200,100},"😀 ❤️ 🦊",48,0xffffffff,true,&width));size_t colored=0;for(size_t i=0;i<400*200;i++){unsigned r=pixels[i]>>16&255,g=pixels[i]>>8&255,b=pixels[i]&255;if(r!=g||g!=b)colored++;}CHECK(colored>100);printf("DirectWrite colored pixels=%zu\n",colored);
     const char *latin="hello world";for(size_t i=0;i<=strlen(latin);i++){float x=cp_dw_text_caret(w,&font,&canvas,latin,i,24,true);bool before=false;size_t at=cp_dw_text_hit(w,&font,&canvas,latin,x,24,&before);CHECK(at==i);}
     const char *bidi="abc אבג xyz";float before=cp_dw_text_caret(w,&font,&canvas,bidi,4,24,true),after=cp_dw_text_caret(w,&font,&canvas,bidi,4,24,false);CHECK(fabsf(before-after)>5);cp_clear(&canvas,0xff000000);CHECK(cp_dw_text_selection(w,&font,&canvas,(cp_rect){0,0,400,40},bidi,4,10,24,0xff123456));

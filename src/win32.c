@@ -26,9 +26,28 @@
 #include "c_port_touch.h"
 #include "window_shell.h"
 #include "drop_win32.h"
+#include "touchpad_win32.h"
+#ifndef DM_POINTERHITTEST
+#define DM_POINTERHITTEST 0x0250
+#endif
 enum {TEXT_CACHE_SLOTS=128,TEXT_CACHE_UNITS=524288};
-typedef struct {char *utf8;wchar_t *utf16;size_t bytes,length;int px,weight;bool italic;wchar_t family[128];HFONT font;SCRIPT_STRING_ANALYSIS analysis;uint64_t used;uint8_t *mask;int mask_width,mask_height;} text_run;
+typedef struct {char *utf8;wchar_t *utf16;size_t bytes,length;int px,weight;bool italic;wchar_t family[128];uint64_t hash;HFONT font;SCRIPT_STRING_ANALYSIS analysis;float baseline,cap_height;uint64_t used;uint8_t *mask;int mask_width,mask_height;} text_run;
 typedef struct input_pending {struct input_pending *next;cp_key_event key;size_t bytes;char text[1];} input_pending;
+typedef HRESULT (WINAPI *dwm_flush_fn)(void);
+typedef struct {
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE changed;
+    HWND hwnd;
+    UINT wake_message;
+    uint64_t generation;
+    HANDLE thread;
+    HMODULE dwm;
+    dwm_flush_fn flush;
+    LONG refs;
+    LONG failed;
+    LONG wake_pending;
+    bool running,closed;
+} frame_clock;
 struct cp_window {
     HWND hwnd;DWORD owner;uint64_t generation;UINT wake_message;
     HDC dc;
@@ -38,11 +57,12 @@ struct cp_window {
     text_run runs[TEXT_CACHE_SLOTS];size_t cache_units,mask_bytes;uint64_t cache_clock,cache_hits,cache_misses;
     cp_canvas canvas;cp_scene *scene;cp_scene_stats scene_stats;cp_layer alpha;HICON icon;cp_dw_text *color_text;uint64_t font_generation;
     cp_ui ui;
-    cp_drop_store *drops;cp_input input;cp_touch touch;bool pointer_touch_supported;
+    cp_drop_store *drops;cp_touchpad *touchpad;cp_input input;cp_touch touch;bool pointer_touch_supported;
     cp_window_desc desc;
-    bool running,dirty,rendering,draining_input;input_pending *input_first,*input_last;
+    bool running,dirty,rendering,draining_input,was_animating,clock_tried,full_present_needed;int timer_kind;frame_clock *clock;input_pending *input_first,*input_last;
     struct cp_window *next;UINT taskbar_created;
     cp_window_options options;bool fullscreen;DWORD restore_style;WINDOWPLACEMENT placement;cp_attention attention;
+    cp_rect max_rect;bool has_max_rect;
     bool appearance_set;cp_appearance appearance;cp_theme light_theme,dark_theme;float text_scale;
     int error;
     wchar_t high_surrogate;DWORD last_click;POINT click_point;unsigned click_count;bool have_click,tracking_mouse;
@@ -66,9 +86,13 @@ static void watch_settings(void){
     }
 }
 static void close_settings(void){for(int i=0;i<2;i++){if(settings[i].key)RegCloseKey(settings[i].key);if(settings[i].event)CloseHandle(settings[i].event);memset(settings+i,0,sizeof settings[i]);}}
+static float elapsed_time(const cp_window *w){LARGE_INTEGER now;QueryPerformanceCounter(&now);return (float)((double)(now.QuadPart-w->start.QuadPart)/w->frequency.QuadPart);}
+static void request_redraw(cp_window *w){w->dirty=true;if(w->hwnd)RedrawWindow(w->hwnd,NULL,NULL,RDW_INTERNALPAINT);}
+static bool clock_active(const cp_window *w){return w->was_animating&&w->clock&&InterlockedCompareExchange(&w->clock->failed,0,0)==0;}
+static void touchpad_wake(void *user){request_redraw((cp_window *)user);}
 static void refresh_appearance(cp_window *w){if(!w->appearance_set)return;bool dark=w->appearance==CP_APPEARANCE_DARK||(w->appearance==CP_APPEARANCE_SYSTEM&&cp_system_dark());
     w->ui.theme=cp_theme_text_scale(dark?w->dark_theme:w->light_theme,w->text_scale>0?w->text_scale:cp_system_text_scale());if(w->options.transparent)w->ui.theme.background&=0xffffff;
-    w->dirty=true;if(w->hwnd)InvalidateRect(w->hwnd,NULL,FALSE);
+    w->full_present_needed=true;request_redraw(w);
 }
 static void settings_changed(void){for(cp_window *w=windows;w;w=w->next)if(w->hwnd)refresh_appearance(w);}
 static wchar_t *wide(const char *s){
@@ -90,17 +114,21 @@ static bool resize(cp_window *w,int width,int height){
     if(!w->original_bitmap)w->original_bitmap=previous;
     if(w->bitmap)DeleteObject(w->bitmap);w->bitmap=next;
     if(!cp_canvas_init(&w->canvas,pixels,width,height,width,scale)){w->error=3;return false;}
-    w->dirty=true;return true;
+    w->full_present_needed=true;w->dirty=true;return true;
 }
 static void run_free(cp_window *w,text_run *r){
     if(r->mask){w->mask_bytes-=(size_t)r->mask_width*r->mask_height;free(r->mask);}
     if(r->analysis)ScriptStringFree(&r->analysis);if(r->font)DeleteObject(r->font);
     if(r->utf8)w->cache_units-=r->bytes+r->length;free(r->utf8);free(r->utf16);memset(r,0,sizeof *r);
 }
+static uint64_t fnv1a_bytes(uint64_t h,const void *data,size_t n){const unsigned char *p=(const unsigned char *)data;for(size_t i=0;i<n;i++){h^=p[i];h*=UINT64_C(1099511628211);}return h;}
 static text_run *shape(cp_window *w,cp_canvas *c,const char *utf8,float size){
     if(!utf8||!*utf8||!isfinite(size))return NULL;
     int px=(int)roundf(fmaxf(1,fminf(512,size*c->scale)));size_t bytes=strlen(utf8);
-    for(size_t i=0;i<TEXT_CACHE_SLOTS;i++){text_run *r=w->runs+i;if(r->utf8&&r->px==px&&r->weight==w->font_weight&&r->italic==w->font_italic&&!wcscmp(r->family,w->font_family)&&r->bytes==bytes&&!memcmp(r->utf8,utf8,bytes)){r->used=++w->cache_clock;w->cache_hits++;return r;}}
+    uint64_t hash=UINT64_C(14695981039346656037);unsigned char ital=w->font_italic?1:0;
+    hash=fnv1a_bytes(hash,&px,sizeof px);hash=fnv1a_bytes(hash,&w->font_weight,sizeof w->font_weight);hash=fnv1a_bytes(hash,&ital,1);
+    hash=fnv1a_bytes(hash,w->font_family,wcslen(w->font_family)*sizeof(wchar_t));hash=fnv1a_bytes(hash,utf8,bytes);
+    for(size_t i=0;i<TEXT_CACHE_SLOTS;i++){text_run *r=w->runs+i;if(r->utf8&&r->hash==hash&&r->px==px&&r->weight==w->font_weight&&r->italic==w->font_italic&&!wcscmp(r->family,w->font_family)&&r->bytes==bytes&&!memcmp(r->utf8,utf8,bytes)){r->used=++w->cache_clock;w->cache_hits++;return r;}}
     w->cache_misses++;wchar_t *s=wide(utf8);if(!s)return NULL;size_t length=wcslen(s);if(!length||length>100000){free(s);return NULL;}
     size_t units=bytes+length;if(units>TEXT_CACHE_UNITS){free(s);return NULL;}
     size_t slot=0;
@@ -112,14 +140,28 @@ static text_run *shape(cp_window *w,cp_canvas *c,const char *utf8,float size){
         run_free(w,w->runs+slot);
     }
     char *copy=malloc(bytes+1);if(!copy){free(s);return NULL;}memcpy(copy,utf8,bytes+1);
-    HFONT font=CreateFontW(-px,0,0,0,w->font_weight,w->font_italic,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,w->font_family);
+    HFONT font=CreateFontW(-px,0,0,0,w->font_weight,w->font_italic,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,w->font_family);
     int saved=font?SaveDC(w->dc):0;if(!saved){if(font)DeleteObject(font);free(s);free(copy);return NULL;}
     SelectObject(w->dc,font);SCRIPT_STRING_ANALYSIS analysis=NULL;
     HRESULT hr=ScriptStringAnalyse(w->dc,s,(int)length,(int)length*3/2+16,-1,SSA_GLYPHS|SSA_FALLBACK|SSA_LINK,0,NULL,NULL,NULL,NULL,NULL,&analysis);
+    float gdi_baseline=0.0f,gdi_cap=0.0f;
+    if(SUCCEEDED(hr)&&analysis){
+        UINT otm_bytes=GetOutlineTextMetricsW(w->dc,0,NULL);
+        if(otm_bytes>=sizeof(OUTLINETEXTMETRICW)){
+            OUTLINETEXTMETRICW *otm=malloc(otm_bytes);
+            if(otm&&GetOutlineTextMetricsW(w->dc,otm_bytes,otm)){
+                gdi_baseline=(float)otm->otmTextMetrics.tmAscent;
+                if(otm->otmsCapEmHeight>0&&otm->otmEMSquare>0)gdi_cap=(float)px*(float)otm->otmsCapEmHeight/(float)otm->otmEMSquare;
+                else if(otm->otmTextMetrics.tmAscent>otm->otmTextMetrics.tmInternalLeading)gdi_cap=(float)(otm->otmTextMetrics.tmAscent-otm->otmTextMetrics.tmInternalLeading);
+            }
+            free(otm);
+        }
+        if(gdi_baseline<=0.0f){TEXTMETRICW tm;if(GetTextMetricsW(w->dc,&tm)){gdi_baseline=(float)tm.tmAscent;if(tm.tmAscent>tm.tmInternalLeading)gdi_cap=(float)(tm.tmAscent-tm.tmInternalLeading);}}
+    }
     RestoreDC(w->dc,saved);
     if(FAILED(hr)||!analysis){if(analysis)ScriptStringFree(&analysis);DeleteObject(font);free(s);free(copy);return NULL;}
-    text_run *r=w->runs+slot;memset(r,0,sizeof *r);r->utf8=copy;r->utf16=s;r->bytes=bytes;r->length=length;r->px=px;r->font=font;r->analysis=analysis;r->used=++w->cache_clock;
-    r->weight=w->font_weight;r->italic=w->font_italic;wcscpy_s(r->family,128,w->font_family);w->cache_units+=units;return r;
+    text_run *r=w->runs+slot;memset(r,0,sizeof *r);r->utf8=copy;r->utf16=s;r->bytes=bytes;r->length=length;r->px=px;r->font=font;r->analysis=analysis;r->baseline=gdi_baseline;r->cap_height=gdi_cap;r->used=++w->cache_clock;
+    r->hash=hash;r->weight=w->font_weight;r->italic=w->font_italic;wcscpy_s(r->family,128,w->font_family);w->cache_units+=units;return r;
 }
 bool cp_native_text_cache_stats(const cp_ui *u,cp_text_cache_stats *out){
     if(!u||!out||!u->native_window)return false;const cp_window *w=u->text_user;if(!w||w->hwnd!=u->native_window)return false;
@@ -128,7 +170,6 @@ bool cp_native_text_cache_stats(const cp_ui *u,cp_text_cache_stats *out){
 }
 static bool set_font(void *user,const cp_font_desc *font){
     cp_window *w=user;wchar_t name[128];int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,font->family,-1,name,128);if(!n)return false;
-    w->taskbar_created=RegisterWindowMessageW(L"TaskbarButtonCreated");
     wcscpy_s(w->font_family,128,name);w->font_weight=font->weight;w->font_italic=font->italic;return true;
 }
 bool cp_native_font(cp_ui *u,const char *family,int weight,bool italic){return u&&u->native_window&&cp_set_font(u,family,weight,italic);}
@@ -138,7 +179,8 @@ void cp_native_text_cache_clear(cp_ui *u){
 static float text_gdi(void *user,cp_canvas *c,cp_rect r,const char *utf8,float size,uint32_t color,bool draw){
     cp_window *w=user;text_run *run=shape(w,c,utf8,size);if(!run)return 0;const SIZE *bounds=ScriptString_pSize(run->analysis);if(!bounds)return 0;
     float advance=bounds->cx/c->scale;if(!draw||!(color>>24))return advance;
-    double xd=round((double)r.x*c->scale),yd=round(((double)r.y+r.h*0.5)*c->scale)-bounds->cy/2;
+    double xd=round((double)r.x*c->scale);
+    double yd=(run->cap_height>0.0f&&run->baseline>0.0f)?round(((double)r.y+r.h*0.5)*c->scale+run->cap_height*0.5-run->baseline):round(((double)r.y+r.h*0.5)*c->scale)-bounds->cy/2;
     if(!isfinite(xd)||!isfinite(yd)||fabs(xd)>16777216||fabs(yd)>16777216)return advance;
     int pad=run->px,x=(int)xd-pad,y=(int)yd-pad;
     int width=bounds->cx+pad*2,height=bounds->cy+pad*2;if(width<=0||height<=0)return advance;
@@ -152,7 +194,7 @@ static float text_gdi(void *user,cp_canvas *c,cp_rect r,const char *utf8,float s
     if(!saved){if(bitmap)DeleteObject(bitmap);free(mask);return advance;}
     memset(pixels,0,count*4);SelectObject(w->dc,bitmap);SelectObject(w->dc,run->font);SelectClipRgn(w->dc,NULL);SetBkMode(w->dc,TRANSPARENT);SetTextColor(w->dc,RGB(255,255,255));
     HRESULT hr=ScriptStringOut(run->analysis,pad-crop_x,pad-crop_y,0,NULL,0,0,FALSE);GdiFlush();
-    if(SUCCEEDED(hr))for(size_t i=0;i<count;i++)mask[i]=(uint8_t)(pixels[i]>>8);
+    if(SUCCEEDED(hr))for(size_t i=0;i<count;i++){uint32_t p=pixels[i];mask[i]=(uint8_t)((((p>>16)&255)+(((p>>8)&255)<<1)+(p&255)+2)>>2);}
     RestoreDC(w->dc,saved);DeleteObject(bitmap);if(FAILED(hr)){free(mask);return advance;}
     if(keep){
         while(w->mask_bytes+count>8*1024*1024){text_run *old=NULL;for(size_t i=0;i<TEXT_CACHE_SLOTS;i++)if(w->runs[i].mask&&(!old||w->runs[i].used<old->used))old=w->runs+i;if(!old)break;
@@ -162,7 +204,7 @@ static float text_gdi(void *user,cp_canvas *c,cp_rect r,const char *utf8,float s
     cp_mask(c,x+crop_x,y+crop_y,width,height,mask,width,color);if(!keep)free(mask);return advance;
 }
 static float text(void *user,cp_canvas *c,cp_rect r,const char *utf8,float size,uint32_t color,bool draw){cp_window *w=user;float advance=0;if(w->color_text&&cp_dw_text_draw(w->color_text,&w->ui.font,c,r,utf8,size,color,draw,&advance))return advance;advance=text_gdi(user,c,r,utf8,size,color,draw);if(w->color_text)for(size_t i=0;i<TEXT_CACHE_SLOTS;i++)run_free(w,w->runs+i);return advance;}
-bool cp_native_color_text(cp_ui *u,bool enabled){if(!u||!u->native_window)return false;cp_window *w=u->text_user;if(w->hwnd!=u->native_window||w->owner!=GetCurrentThreadId())return false;if(enabled&&!w->color_text){w->color_text=cp_dw_text_create();if(!w->color_text)return false;}if(!enabled){cp_dw_text_destroy(w->color_text);w->color_text=NULL;}for(size_t i=0;i<TEXT_CACHE_SLOTS;i++)run_free(w,w->runs+i);u->text_revision++;u->repaint=true;return true;}
+bool cp_native_color_text(cp_ui *u,bool enabled){if(!u||!u->native_window)return false;cp_window *w=u->text_user;if(w->hwnd!=u->native_window||w->owner!=GetCurrentThreadId())return false;if(enabled&&!w->color_text){w->color_text=cp_dw_text_create();if(!w->color_text)return false;}if(!enabled){if(w->scene)cp_scene_invalidate(w->scene);cp_dw_text_destroy(w->color_text);w->color_text=NULL;}for(size_t i=0;i<TEXT_CACHE_SLOTS;i++)run_free(w,w->runs+i);w->full_present_needed=true;u->text_revision++;u->repaint=true;return true;}
 static float geometry(cp_window *w,cp_canvas *c,const char *utf8,float size,int kind,size_t from,size_t to,float x,cp_rect rect,uint32_t color,size_t *byte){
     if(byte)*byte=0;
     size_t bytes=strlen(utf8);if(!bytes)return 0;
@@ -208,15 +250,24 @@ static bool queue_input(cp_window *w,cp_key_event key,const char *text,size_t by
     e->next=NULL;e->key=key;e->bytes=bytes;if(bytes)memcpy(e->text,text,bytes);e->text[bytes]=0;
     if(w->input_last)w->input_last->next=e;else w->input_first=e;w->input_last=e;return true;
 }
-static void input_changed(cp_window *w){w->dirty=true;if(w->hwnd)InvalidateRect(w->hwnd,NULL,FALSE);}
+static void input_changed(cp_window *w){request_redraw(w);}
 static void accept_key(cp_window *w,cp_key_event key){
     if(w->input.key_count==32||w->input.tab)render_frame(w);if(w->error)return;
     w->input.keys[w->input.key_count++]=key;
     w->input.ctrl=(key.mods&CP_MOD_CTRL)!=0;w->input.shift=(key.mods&CP_MOD_SHIFT)!=0;w->input.alt=(key.mods&CP_MOD_ALT)!=0;w->input.cmd=(key.mods&CP_MOD_CMD)!=0;
-    switch(key.key){case CP_KEY_TAB:w->input.tab=true;break;case CP_KEY_ENTER:w->input.enter=w->input.activate=true;break;case CP_KEY_SPACE:w->input.activate=true;break;
+    bool plain=!(key.mods&(CP_MOD_CTRL|CP_MOD_ALT|CP_MOD_CMD));
+    switch(key.key){case CP_KEY_TAB:w->input.tab=true;break;case CP_KEY_ENTER:w->input.enter=true;if(plain)w->input.activate=true;break;case CP_KEY_SPACE:if(plain)w->input.activate=true;break;
     case CP_KEY_BACKSPACE:w->input.backspace=true;break;case CP_KEY_DELETE:w->input.delete_key=true;break;case CP_KEY_LEFT:w->input.left=true;break;case CP_KEY_RIGHT:w->input.right=true;break;
     case CP_KEY_UP:w->input.up=true;break;case CP_KEY_DOWN:w->input.down_key=true;break;case CP_KEY_HOME:w->input.home=true;break;case CP_KEY_END:w->input.end=true;break;case CP_KEY_ESCAPE:w->input.escape=true;break;default:break;}
-    if(key.mods&CP_MOD_CTRL){if(key.key=='a'||key.key=='A')w->input.select_all=true;if(key.key=='c'||key.key=='C')w->input.copy=true;if(key.key=='x'||key.key=='X')w->input.cut=true;if(key.key=='v'||key.key=='V')w->input.paste=true;if(key.key=='z'||key.key=='Z')w->input.undo=true;if(key.key=='y'||key.key=='Y')w->input.redo=true;}
+    if((key.mods&CP_MOD_CTRL)&&!(key.mods&(CP_MOD_ALT|CP_MOD_CMD))){
+        bool shift=(key.mods&CP_MOD_SHIFT)!=0;
+        if(!shift&&(key.key=='a'||key.key=='A'))w->input.select_all=true;
+        if(!shift&&(key.key=='c'||key.key=='C'))w->input.copy=true;
+        if(!shift&&(key.key=='x'||key.key=='X'))w->input.cut=true;
+        if(!shift&&(key.key=='v'||key.key=='V'))w->input.paste=true;
+        if(key.key=='z'||key.key=='Z'){if(shift)w->input.redo=true;else w->input.undo=true;}
+        if(!shift&&(key.key=='y'||key.key=='Y'))w->input.redo=true;
+    }
     input_changed(w);
 }
 static bool pending_command(const cp_input *in){for(size_t i=0;i<in->key_count;i++){cp_key_event k=in->keys[i];if((k.key>=CP_KEY_BACKSPACE&&k.key!=CP_KEY_SPACE)||(k.mods&(CP_MOD_CTRL|CP_MOD_CMD)))return true;}return false;}
@@ -249,14 +300,81 @@ static void append_wide(cp_window *w,const wchar_t *s,int count){
 }
 static void reset_input(cp_window *w){
     cp_input old=w->input;w->input=(cp_input){0};
-    w->input.mouse_x=old.mouse_x;w->input.mouse_y=old.mouse_y;w->input.down=old.down;w->input.secondary_down=old.secondary_down;w->input.clicks=old.clicks;
+    w->input.mouse_x=old.mouse_x;w->input.mouse_y=old.mouse_y;w->input.down=old.down;w->input.secondary_down=old.secondary_down;w->input.middle_down=old.middle_down;w->input.clicks=old.clicks;
     w->input.ctrl=old.ctrl;w->input.shift=old.shift;w->input.alt=old.alt;w->input.cmd=old.cmd;
     w->input.touch=w->touch.active;w->input.touch_id=w->touch.id;w->input.touch_start_x=w->touch.start_x;w->input.touch_start_y=w->touch.start_y;
     w->input.composition_active=old.composition_active;memcpy(w->input.composition,old.composition,sizeof old.composition);
 }
 static HCURSOR cursor(cp_cursor cursor){
     const wchar_t *id=IDC_ARROW;switch(cursor){case CP_CURSOR_POINTER:id=IDC_HAND;break;case CP_CURSOR_TEXT:id=IDC_IBEAM;break;case CP_CURSOR_RESIZE_H:id=IDC_SIZEWE;break;
-    case CP_CURSOR_RESIZE_V:id=IDC_SIZENS;break;case CP_CURSOR_MOVE:id=IDC_SIZEALL;break;case CP_CURSOR_NOT_ALLOWED:id=IDC_NO;break;case CP_CURSOR_CROSSHAIR:id=IDC_CROSS;break;case CP_CURSOR_WAIT:id=IDC_WAIT;break;default:break;}return LoadCursorW(NULL,id);
+    case CP_CURSOR_RESIZE_V:id=IDC_SIZENS;break;case CP_CURSOR_MOVE:case CP_CURSOR_GRAB:case CP_CURSOR_GRABBING:id=IDC_SIZEALL;break;case CP_CURSOR_NOT_ALLOWED:id=IDC_NO;break;case CP_CURSOR_CROSSHAIR:id=IDC_CROSS;break;case CP_CURSOR_WAIT:id=IDC_WAIT;break;default:break;}return LoadCursorW(NULL,id);
+}
+static void frame_clock_release(frame_clock *c){
+    if(!c||InterlockedDecrement(&c->refs)!=0)return;
+    DeleteCriticalSection(&c->lock);
+    if(c->dwm)FreeLibrary(c->dwm);
+    free(c);
+}
+static DWORD WINAPI frame_clock_thread(LPVOID param){
+    frame_clock *c=param;
+    LARGE_INTEGER freq,last,now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    for(;;){
+        EnterCriticalSection(&c->lock);
+        bool woke=false;
+        while(!c->running&&!c->closed){woke=true;SleepConditionVariableCS(&c->changed,&c->lock,INFINITE);}
+        bool closed=c->closed;
+        LeaveCriticalSection(&c->lock);
+        if(closed)break;
+        if(woke)QueryPerformanceCounter(&last);
+        if(c->flush()<0){
+            InterlockedExchange(&c->failed,1);
+            if(InterlockedCompareExchange(&c->wake_pending,1,0)==0)PostMessageW(c->hwnd,c->wake_message,(WPARAM)c->generation,0);
+            break;
+        }
+        QueryPerformanceCounter(&now);
+        double elapsed_ms=(double)(now.QuadPart-last.QuadPart)*1000.0/(double)freq.QuadPart;
+        if(elapsed_ms<2.0)Sleep(2);
+        QueryPerformanceCounter(&last);
+        EnterCriticalSection(&c->lock);
+        bool running=c->running;closed=c->closed;
+        LeaveCriticalSection(&c->lock);
+        if(closed)break;
+        if(running&&InterlockedCompareExchange(&c->wake_pending,1,0)==0){
+            if(!PostMessageW(c->hwnd,c->wake_message,(WPARAM)c->generation,0)){InterlockedExchange(&c->wake_pending,0);break;}
+        }
+    }
+    frame_clock_release(c);
+    return 0;
+}
+static void frame_clock_ensure(cp_window *w){
+    if(w->clock_tried||!w->hwnd||!w->wake_message)return;
+    w->clock_tried=true;
+    HMODULE dwm=LoadLibraryExW(L"dwmapi.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!dwm)return;
+    dwm_flush_fn flush=NULL;FARPROC p=GetProcAddress(dwm,"DwmFlush");memcpy(&flush,&p,sizeof p);
+    if(!flush){FreeLibrary(dwm);return;}
+    frame_clock *c=calloc(1,sizeof *c);
+    if(!c){FreeLibrary(dwm);return;}
+    InitializeCriticalSection(&c->lock);
+    InitializeConditionVariable(&c->changed);
+    c->hwnd=w->hwnd;c->wake_message=w->wake_message;c->generation=w->generation;
+    c->dwm=dwm;c->flush=flush;c->refs=2;
+    c->thread=CreateThread(NULL,0,frame_clock_thread,c,0,NULL);
+    if(!c->thread){DeleteCriticalSection(&c->lock);FreeLibrary(dwm);free(c);return;}
+    w->clock=c;
+}
+static bool frame_clock_set_running(cp_window *w,bool running){
+    if(running&&!w->clock_tried)frame_clock_ensure(w);
+    frame_clock *c=w->clock;
+    if(!c||InterlockedCompareExchange(&c->failed,0,0)!=0)return false;
+    EnterCriticalSection(&c->lock);
+    bool wake=running&&!c->running;
+    c->running=running;
+    LeaveCriticalSection(&c->lock);
+    if(wake)WakeConditionVariable(&c->changed);
+    return true;
 }
 typedef struct {cp_window *window;float time,dt;} alpha_frame;
 static void paint_alpha(cp_canvas *canvas,void *user){alpha_frame *a=user;cp_window *w=a->window;cp_ui_begin(&w->ui,canvas,&w->input,a->time,a->dt);w->desc.frame(&w->ui,w->desc.user);cp_ui_end(&w->ui);}
@@ -268,8 +386,22 @@ static void render_frame(cp_window *w){
     LARGE_INTEGER now;QueryPerformanceCounter(&now);
     float t=(float)((double)(now.QuadPart-w->start.QuadPart)/w->frequency.QuadPart);
     float dt=(float)((double)(now.QuadPart-w->last.QuadPart)/w->frequency.QuadPart);w->last=now;
+    float max_dt=(w->was_animating||w->desc.animated)?0.05f:(1.0f/60.0f);
+    if(dt>max_dt)dt=max_dt;
     uint64_t generation=cp_font_memory_generation();if(w->font_generation!=generation){w->font_generation=generation;cp_native_text_cache_clear(&w->ui);w->ui.text_revision++;}
     float touch_wake=cp_touch_poll(&w->touch,&w->input,t);
+    if(w->touchpad){
+        cp_touchpad_motion tm={0};
+        if(cp_touchpad_poll(w->touchpad,&tm)){
+            float s=w->canvas.scale?w->canvas.scale:1.0f;
+            float px=-tm.pan_x/s,py=-tm.pan_y/s;
+            if(w->input.shift&&px==0.0f){px=py;py=0.0f;}
+            w->input.scroll_px_x+=px;
+            w->input.scroll_px_y+=py;
+            if((px!=0.0f||py!=0.0f)&&w->input.wheel_time<=0.0f)w->input.wheel_time=t;
+            if(tm.zoom>0.0f&&tm.zoom!=1.0f)w->input.pinch+=logf(tm.zoom)*5.0f;
+        }
+    }
     cp_uia_input(w->ui.native_access,&w->input);
     cp_drop_begin(w->drops,&w->input);
     if(w->options.transparent){
@@ -293,10 +425,21 @@ static void render_frame(cp_window *w){
             CANDIDATEFORM candidate={0};candidate.dwStyle=CFS_CANDIDATEPOS;candidate.ptCurrentPos.x=form.ptCurrentPos.x;candidate.ptCurrentPos.y=form.ptCurrentPos.y+(LONG)roundf(caret.h*scale);ImmSetCandidateWindow(imc,&candidate);ImmReleaseContext(w->hwnd,imc);
         }
     }
-    if(w->hwnd&&!w->desc.animated){
-        float delay=w->ui.repaint?1.0f/60:w->ui.wake_after;
-        if(isfinite(delay)){double ms=ceil((double)delay*1000);if(ms<1)ms=1;if(ms>2147483647)ms=2147483647;SetTimer(w->hwnd,1,(UINT)ms,NULL);}
-        else KillTimer(w->hwnd,1);
+    bool gesturing=w->touchpad&&cp_touchpad_running(w->touchpad);
+    w->was_animating=w->ui.repaint||gesturing;
+    if(w->hwnd){
+        if(w->ui.repaint||gesturing||w->desc.animated){
+            if(frame_clock_set_running(w,true)){
+                if(w->timer_kind!=0){KillTimer(w->hwnd,1);w->timer_kind=0;}
+            }else if(w->timer_kind!=1){
+                SetTimer(w->hwnd,1,10,NULL);w->timer_kind=1;
+            }
+        }else{
+            frame_clock_set_running(w,false);
+            float delay=w->ui.wake_after;
+            if(isfinite(delay)){double ms=ceil((double)delay*1000);if(ms<1)ms=1;if(ms>2147483647)ms=2147483647;SetTimer(w->hwnd,1,(UINT)ms,NULL);w->timer_kind=2;}
+            else if(w->timer_kind!=0){KillTimer(w->hwnd,1);w->timer_kind=0;}
+        }
     }
     reset_input(w);w->dirty=false;w->rendering=false;
     bool held=w->input_first!=NULL;drain_input(w);if(cp_drop_pending(w->drops)){input_changed(w);held=true;}if(held&&w->dirty&&w->hwnd)PostMessageW(w->hwnd,WM_PAINT,0,0);
@@ -310,9 +453,13 @@ static void key_event(cp_window *w,WPARAM key,LPARAM message){
     case VK_UP:code=CP_KEY_UP;break;case VK_DOWN:code=CP_KEY_DOWN;break;case VK_HOME:code=CP_KEY_HOME;break;case VK_END:code=CP_KEY_END;break;case VK_RETURN:code=CP_KEY_ENTER;break;
     case VK_TAB:code=CP_KEY_TAB;break;case VK_SPACE:code=CP_KEY_SPACE;break;case VK_ESCAPE:code=CP_KEY_ESCAPE;break;case VK_PRIOR:code=CP_KEY_PAGEUP;break;case VK_NEXT:code=CP_KEY_PAGEDOWN;break;default:break;}
     if(key>=VK_F1&&key<=VK_F12)code=CP_KEY_F1+(uint32_t)(key-VK_F1);
-    if(!code){BYTE state[256];wchar_t chars[4];if(GetKeyboardState(state)){state[VK_CONTROL]=state[VK_LCONTROL]=state[VK_RCONTROL]=state[VK_MENU]=state[VK_LMENU]=state[VK_RMENU]=0;
+    uint32_t mods=(GetKeyState(VK_CONTROL)&0x8000?CP_MOD_CTRL:0)|(GetKeyState(VK_SHIFT)&0x8000?CP_MOD_SHIFT:0)|(GetKeyState(VK_MENU)&0x8000?CP_MOD_ALT:0)|(GetKeyState(VK_LWIN)&0x8000||GetKeyState(VK_RWIN)&0x8000?CP_MOD_CMD:0);
+    if(!code){
+        if((mods&CP_MOD_CTRL)&&!(mods&CP_MOD_ALT)&&key>='A'&&key<='Z')code=(uint32_t)('a'+(key-'A'));
+        else{BYTE state[256];wchar_t chars[4];if(GetKeyboardState(state)){state[VK_CONTROL]=state[VK_LCONTROL]=state[VK_RCONTROL]=state[VK_MENU]=state[VK_LMENU]=state[VK_RMENU]=0;
             int n=ToUnicodeEx((UINT)key,(UINT)((message>>16)&255),state,chars,4,4,GetKeyboardLayout(0));if(n==1&&chars[0]>32)code=chars[0];else if(n==2&&chars[0]>=0xd800&&chars[0]<=0xdbff&&chars[1]>=0xdc00&&chars[1]<=0xdfff)code=0x10000+((chars[0]-0xd800)<<10)+(chars[1]-0xdc00);}}
-    if(!code)return;uint32_t mods=(GetKeyState(VK_CONTROL)&0x8000?CP_MOD_CTRL:0)|(GetKeyState(VK_SHIFT)&0x8000?CP_MOD_SHIFT:0)|(GetKeyState(VK_MENU)&0x8000?CP_MOD_ALT:0)|(GetKeyState(VK_LWIN)&0x8000||GetKeyState(VK_RWIN)&0x8000?CP_MOD_CMD:0);
+    }
+    if(!code)return;
     submit_key(w,(cp_key_event){code,mods,(message&((LPARAM)1<<30))!=0});
 }
 static void primary_press(cp_window *w,LPARAM coordinates){
@@ -340,7 +487,7 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     cp_window *w=(cp_window *)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
     if(msg==WM_NCCREATE){w=((CREATESTRUCTW *)lp)->lpCreateParams;w->hwnd=hwnd;SetWindowLongPtrW(hwnd,GWLP_USERDATA,(LONG_PTR)w);}
     if(!w)return DefWindowProcW(hwnd,msg,wp,lp);
-    if(w->wake_message&&msg==w->wake_message){if((uint64_t)wp!=w->generation)return 0;w->dirty=true;InvalidateRect(hwnd,NULL,FALSE);return 0;}
+    if(w->wake_message&&msg==w->wake_message){if((uint64_t)wp!=w->generation)return 0;if(w->clock)InterlockedExchange(&w->clock->wake_pending,0);request_redraw(w);return 0;}
     if(w->taskbar_created&&msg==w->taskbar_created){cp_taskbar_overlay(hwnd,app_badge,badge_fill,badge_ink);return 0;}
     if(w->pointer_touch_supported&&msg>=WM_MOUSEFIRST&&msg<=WM_MOUSELAST&&promoted_touch_mouse())return 0;
     switch(msg){
@@ -360,30 +507,81 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_APP+0x31:break;
     case WM_SIZE:
         if(w->dc&&!resize(w,LOWORD(lp),HIWORD(lp))){w->error=3;DestroyWindow(hwnd);}return 0;
-    case WM_DPICHANGED:{if(app_badge)cp_taskbar_overlay(hwnd,app_badge,badge_fill,badge_ink);RECT *r=(RECT *)lp;SetWindowPos(hwnd,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);return 0;}
+    case WM_NCHITTEST:{
+        if(!w->options.decorated&&!w->fullscreen){
+            POINT pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};RECT wr;
+            if(GetWindowRect(hwnd,&wr)){
+                if(w->has_max_rect){
+                    POINT cp=pt;
+                    if(ScreenToClient(hwnd,&cp)){
+                        float s=w->canvas.scale?w->canvas.scale:1.0f;
+                        float lx=cp.x/s,ly=cp.y/s;
+                        if(lx>=w->max_rect.x&&ly>=w->max_rect.y&&lx<w->max_rect.x+w->max_rect.w&&ly<w->max_rect.y+w->max_rect.h)return HTMAXBUTTON;
+                    }
+                }
+                if(w->options.resizable&&!IsZoomed(hwnd)){
+                    UINT dpi=GetDpiForWindow(hwnd);if(!dpi)dpi=96;int b=MulDiv(6,(int)dpi,96);
+                    bool left=pt.x>=wr.left&&pt.x<wr.left+b,right=pt.x<=wr.right&&pt.x>=wr.right-b;
+                    bool top=pt.y>=wr.top&&pt.y<wr.top+b,bottom=pt.y<=wr.bottom&&pt.y>=wr.bottom-b;
+                    if(top&&left)return HTTOPLEFT;if(top&&right)return HTTOPRIGHT;
+                    if(bottom&&left)return HTBOTTOMLEFT;if(bottom&&right)return HTBOTTOMRIGHT;
+                    if(left)return HTLEFT;if(right)return HTRIGHT;if(top)return HTTOP;if(bottom)return HTBOTTOM;
+                }
+            }
+            return HTCLIENT;
+        }
+        return DefWindowProcW(hwnd,msg,wp,lp);
+    }
+    case WM_DPICHANGED:{if(app_badge)cp_taskbar_overlay(hwnd,app_badge,badge_fill,badge_ink);RECT *r=(RECT *)lp;SetWindowPos(hwnd,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);RECT cr;if(w->dc&&GetClientRect(hwnd,&cr))resize(w,cr.right,cr.bottom);return 0;}
     case WM_MOUSEMOVE:
         if(!w->tracking_mouse){TRACKMOUSEEVENT event={sizeof event,TME_LEAVE,hwnd,0};w->tracking_mouse=TrackMouseEvent(&event)!=FALSE;}
         w->input.mouse_x=GET_X_LPARAM(lp)/(w->canvas.scale?w->canvas.scale:1);
-        w->input.mouse_y=GET_Y_LPARAM(lp)/(w->canvas.scale?w->canvas.scale:1);break;
+        w->input.mouse_y=GET_Y_LPARAM(lp)/(w->canvas.scale?w->canvas.scale:1);
+        if(clock_active(w)&&!w->input.down&&!w->input.secondary_down){w->dirty=true;return 0;}
+        break;
     case WM_MOUSELEAVE:w->tracking_mouse=false;if(!w->touch.active)w->input.mouse_x=w->input.mouse_y=-1e9f;break;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN:{
         if(w->touch.active){cp_touch_cancel(&w->touch,&w->input,touch_time(w));w->ui.active=0;w->input.released=w->input.cancel=false;}w->touch.tapped_until=0;w->input.touch=w->input.touch_visual_pressed=false;
         primary_press(w,lp);
-        w->input.mouse_x=GET_X_LPARAM(lp)/w->canvas.scale;w->input.mouse_y=GET_Y_LPARAM(lp)/w->canvas.scale;
-        w->input.down=true;w->input.pressed=true;SetCapture(hwnd);SetFocus(hwnd);break;
-    case WM_LBUTTONUP:
-        w->input.mouse_x=GET_X_LPARAM(lp)/w->canvas.scale;w->input.mouse_y=GET_Y_LPARAM(lp)/w->canvas.scale;
-        w->input.down=false;w->input.released=true;if(!w->input.secondary_down)ReleaseCapture();break;
-    case WM_RBUTTONDOWN:
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;
+        w->input.down=true;w->input.pressed=true;SetCapture(hwnd);SetFocus(hwnd);break;}
+    case WM_LBUTTONUP:{
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;
+        w->input.down=false;w->input.released=true;if(!w->input.secondary_down&&!w->input.middle_down)ReleaseCapture();break;}
+    case WM_MBUTTONDOWN:{
         if(w->touch.active){cp_touch_cancel(&w->touch,&w->input,touch_time(w));w->ui.active=0;w->input.released=w->input.cancel=false;}w->touch.tapped_until=0;w->input.touch=w->input.touch_visual_pressed=false;
         w->have_click=false;
-        w->input.mouse_x=GET_X_LPARAM(lp)/w->canvas.scale;w->input.mouse_y=GET_Y_LPARAM(lp)/w->canvas.scale;w->input.secondary_down=w->input.secondary_pressed=true;SetCapture(hwnd);SetFocus(hwnd);break;
-    case WM_RBUTTONUP:
-        w->input.mouse_x=GET_X_LPARAM(lp)/w->canvas.scale;w->input.mouse_y=GET_Y_LPARAM(lp)/w->canvas.scale;w->input.secondary_down=false;w->input.secondary_released=true;if(!w->input.down)ReleaseCapture();break;
-    case WM_MOUSEHWHEEL:w->input.wheel_x+=(float)GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;break;
-    case WM_CAPTURECHANGED:if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;w->input.cancel=true;}if(w->input.down){w->input.down=false;w->input.released=true;w->input.cancel=true;}break;
-    case WM_CANCELMODE:cp_touch_cancel(&w->touch,&w->input,touch_time(w));if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;}w->input.cancel=true;if(w->input.down){w->input.down=false;w->input.released=true;}ReleaseCapture();break;
-    case WM_MOUSEWHEEL:w->input.wheel+=(float)GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;break;
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;w->input.middle_down=w->input.middle_pressed=true;SetCapture(hwnd);SetFocus(hwnd);break;}
+    case WM_MBUTTONUP:{
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;w->input.middle_down=false;w->input.middle_released=true;if(!w->input.down&&!w->input.secondary_down)ReleaseCapture();break;}
+    case WM_RBUTTONDOWN:{
+        if(w->touch.active){cp_touch_cancel(&w->touch,&w->input,touch_time(w));w->ui.active=0;w->input.released=w->input.cancel=false;}w->touch.tapped_until=0;w->input.touch=w->input.touch_visual_pressed=false;
+        w->have_click=false;
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;w->input.secondary_down=w->input.secondary_pressed=true;SetCapture(hwnd);SetFocus(hwnd);break;}
+    case WM_RBUTTONUP:{
+        float s=w->canvas.scale?w->canvas.scale:1.0f;
+        w->input.mouse_x=GET_X_LPARAM(lp)/s;w->input.mouse_y=GET_Y_LPARAM(lp)/s;w->input.secondary_down=false;w->input.secondary_released=true;if(!w->input.down&&!w->input.middle_down)ReleaseCapture();break;}
+    case WM_MOUSEHWHEEL:
+        w->input.wheel_x+=(float)GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;
+        if(w->input.wheel_time<=0.0f)w->input.wheel_time=elapsed_time(w);
+        if(clock_active(w)){w->dirty=true;return 0;}
+        break;
+    case WM_CAPTURECHANGED:if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;w->input.cancel=true;}if(w->input.middle_down){w->input.middle_down=false;w->input.middle_released=true;w->input.cancel=true;}if(w->input.down){w->input.down=false;w->input.released=true;w->input.cancel=true;}break;
+    case WM_CANCELMODE:cp_touch_cancel(&w->touch,&w->input,touch_time(w));if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;}if(w->input.middle_down){w->input.middle_down=false;w->input.middle_released=true;}w->input.cancel=true;if(w->input.down){w->input.down=false;w->input.released=true;}ReleaseCapture();break;
+    case WM_MOUSEWHEEL:{float d=(float)GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;if((GET_KEYSTATE_WPARAM(wp)&MK_CONTROL)||(GetKeyState(VK_CONTROL)&0x8000))w->input.pinch+=d;else{w->input.wheel+=d;if(w->input.wheel_time<=0.0f)w->input.wheel_time=elapsed_time(w);}if(clock_active(w)){w->dirty=true;return 0;}break;}
+    case DM_POINTERHITTEST:{
+        if(w->touchpad){
+            UINT32 pid=GET_POINTERID_WPARAM(wp);
+            POINTER_INPUT_TYPE kind=0;
+            if(GetPointerType(pid,&kind)&&kind==PT_TOUCHPAD&&cp_touchpad_contact(w->touchpad,pid))request_redraw(w);
+        }
+        return DefWindowProcW(hwnd,msg,wp,lp);
+    }
     case WM_SYSKEYDOWN:if(wp==VK_F4||wp==VK_SPACE||wp==VK_TAB||wp==VK_ESCAPE)return DefWindowProcW(hwnd,msg,wp,lp);
     case WM_KEYDOWN:
         key_event(w,wp,lp);
@@ -408,33 +606,55 @@ static LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
                 if(bytes>0&&bytes<65536){wchar_t *s=malloc((size_t)bytes);if(s){ImmGetCompositionStringW(imc,GCS_RESULTSTR,s,(DWORD)bytes);append_wide(w,s,bytes/2);free(s);}}
                 ImmReleaseContext(hwnd,imc);
             }
-            w->input.composition_active=false;w->input.composition[0]=0;w->dirty=true;InvalidateRect(hwnd,NULL,FALSE);return 0;
+            w->input.composition_active=false;w->input.composition[0]=0;request_redraw(w);return 0;
         }
         return DefWindowProcW(hwnd,msg,wp,lp);
     case WM_DROPFILES:{bool ok=cp_drop_push(&w->drops,(HDROP)wp);DragFinish((HDROP)wp);if(!ok)input_error(w);break;}
     case WM_IME_ENDCOMPOSITION:w->input.composition_active=false;w->input.composition[0]=0;break;
     case WM_KEYUP:case WM_SYSKEYUP:modifiers(w);break;
     case WM_SETFOCUS:modifiers(w);cp_window_request_attention(w,CP_ATTENTION_NONE);break;
-    case WM_KILLFOCUS:cp_touch_cancel(&w->touch,&w->input,touch_time(w));if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;}w->input.down=false;w->input.released=true;w->input.cancel=true;w->input.ctrl=w->input.shift=w->input.alt=w->input.cmd=false;w->high_surrogate=0;break;
+    case WM_KILLFOCUS:cp_touch_cancel(&w->touch,&w->input,touch_time(w));if(w->input.secondary_down){w->input.secondary_down=false;w->input.secondary_released=true;}if(w->input.middle_down){w->input.middle_down=false;w->input.middle_released=true;}w->input.down=false;w->input.released=true;w->input.cancel=true;w->input.ctrl=w->input.shift=w->input.alt=w->input.cmd=false;w->high_surrogate=0;break;
     case WM_SETCURSOR:if(LOWORD(lp)==HTCLIENT){SetCursor(cursor(w->ui.cursor));return TRUE;}return DefWindowProcW(hwnd,msg,wp,lp);
     case WM_TIMER:break;
     case WM_ERASEBKGND:return 1;
+    case WM_SHOWWINDOW:if(wp)w->full_present_needed=true;return DefWindowProcW(hwnd,msg,wp,lp);
     case WM_PAINT:{
-        PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);
+        PAINTSTRUCT ps;BeginPaint(hwnd,&ps);EndPaint(hwnd,&ps);
         if(w->canvas.pixels){
-            if(w->dirty&&!w->rendering){
+            bool did_render=false;
+            if((w->dirty||(w->touchpad&&cp_touchpad_running(w->touchpad)))&&!w->rendering){
                 render_frame(w);
+                did_render=true;
             }
-            if(!w->options.transparent)BitBlt(dc,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right-ps.rcPaint.left,ps.rcPaint.bottom-ps.rcPaint.top,w->dc,ps.rcPaint.left,ps.rcPaint.top,SRCCOPY);
+            if(!w->options.transparent){
+                int cw=w->canvas.width,ch=w->canvas.height;
+                cp_irect os_r={ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right,ps.rcPaint.bottom};
+                cp_irect dmg=did_render&&w->scene?w->scene_stats.damage:(cp_irect){0};
+                bool need_full=w->full_present_needed||!w->scene||(did_render&&w->scene_stats.fallback);
+                w->full_present_needed=false;
+                cp_irect pr=need_full?(cp_irect){0,0,cw,ch}:(cp_irect){0};
+                if(!need_full){
+                    if(dmg.x1>dmg.x0&&dmg.y1>dmg.y0)pr=dmg;
+                    if(os_r.x1>os_r.x0&&os_r.y1>os_r.y0){
+                        if(pr.x1<=pr.x0||pr.y1<=pr.y0)pr=os_r;
+                        else pr=(cp_irect){os_r.x0<pr.x0?os_r.x0:pr.x0,os_r.y0<pr.y0?os_r.y0:pr.y0,os_r.x1>pr.x1?os_r.x1:pr.x1,os_r.y1>pr.y1?os_r.y1:pr.y1};
+                    }
+                    if(pr.x0<0)pr.x0=0;if(pr.y0<0)pr.y0=0;if(pr.x1>cw)pr.x1=cw;if(pr.y1>ch)pr.y1=ch;
+                }
+                if(pr.x1>pr.x0&&pr.y1>pr.y0){
+                    HDC dc=GetDC(hwnd);
+                    if(dc){BitBlt(dc,pr.x0,pr.y0,pr.x1-pr.x0,pr.y1-pr.y0,w->dc,pr.x0,pr.y0,SRCCOPY);ReleaseDC(hwnd,dc);}
+                }
+            }
         }
-        EndPaint(hwnd,&ps);return 0;
+        return 0;
     }
     case WM_CLOSE:DestroyWindow(hwnd);return 0;
     case WM_DESTROY:w->running=false;return 0;
     case WM_NCDESTROY:cp_uia_detach(w->ui.native_access);w->ui.native_access=NULL;w->ui.native_window=NULL;w->hwnd=NULL;SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);return DefWindowProcW(hwnd,msg,wp,lp);
     default:return DefWindowProcW(hwnd,msg,wp,lp);
     }
-    w->dirty=true;InvalidateRect(hwnd,NULL,FALSE);return 0;
+    request_redraw(w);return 0;
 }
 static volatile LONG64 next_generation;
 #ifdef _MSC_VER
@@ -523,13 +743,74 @@ bool cp_wake(cp_waker waker){
     return process==GetCurrentProcessId()&&PostMessageW(waker.window,waker.message,(WPARAM)waker.generation,0)!=FALSE;
 }
 void cp_window_destroy(cp_window *w){
-    if(!w||w->owner!=GetCurrentThreadId())return;if(w->hwnd)DestroyWindow(w->hwnd);
+    if(!w||w->owner!=GetCurrentThreadId())return;
+    if(w->clock){
+        EnterCriticalSection(&w->clock->lock);
+        w->clock->running=false;w->clock->closed=true;
+        LeaveCriticalSection(&w->clock->lock);
+        WakeConditionVariable(&w->clock->changed);
+        CloseHandle(w->clock->thread);
+        frame_clock_release(w->clock);
+        w->clock=NULL;
+    }
+    cp_touchpad_destroy(w->touchpad);w->touchpad=NULL;
+    if(w->hwnd)DestroyWindow(w->hwnd);
     cp_drop_dispose(w->drops);cp_uia_detach(w->ui.native_access);cp_ui_dispose(&w->ui);cp_scene_dispose(w->scene);cp_layer_dispose(&w->alpha);cp_dw_text_destroy(w->color_text);if(w->icon)DestroyIcon(w->icon);
     for(size_t i=0;i<TEXT_CACHE_SLOTS;i++)run_free(w,w->runs+i);
     if(w->original_bitmap&&w->dc)SelectObject(w->dc,w->original_bitmap);
     if(w->bitmap)DeleteObject(w->bitmap);if(w->dc)DeleteDC(w->dc);
     cp_window **link=&windows;while(*link&&*link!=w)link=&(*link)->next;if(*link)*link=w->next;
     if(!windows){free(app_badge);app_badge=NULL;close_settings();}while(w->input_first){input_pending *e=w->input_first;w->input_first=e->next;free(e);}free(w);
+}
+typedef HRESULT (WINAPI *cp_dpi_for_mon_fn)(HMONITOR,int,UINT *,UINT *);
+static INIT_ONCE shcore_once=INIT_ONCE_STATIC_INIT;
+static cp_dpi_for_mon_fn shcore_dpi_fn=NULL;
+static BOOL CALLBACK init_shcore_fn(PINIT_ONCE once,PVOID param,PVOID *ctx){
+    (void)once;(void)param;(void)ctx;
+    HMODULE sh=LoadLibraryExW(L"shcore.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(sh){FARPROC p=GetProcAddress(sh,"GetDpiForMonitor");memcpy(&shcore_dpi_fn,&p,sizeof p);}
+    return TRUE;
+}
+static cp_dpi_for_mon_fn dpi_for_monitor_fn(void){InitOnceExecuteOnce(&shcore_once,init_shcore_fn,NULL,NULL);return shcore_dpi_fn;}
+static void fill_monitor_info(HMONITOR hm,cp_dpi_for_mon_fn fn,cp_monitor *m){
+    MONITORINFO mi={sizeof mi};memset(m,0,sizeof *m);if(!GetMonitorInfoW(hm,&mi))return;
+    UINT dx=96,dy=96;if(fn)fn(hm,0,&dx,&dy);
+    float s=(float)(dx?dx:96)/96.0f;m->scale=s;m->primary=(mi.dwFlags&MONITORINFOF_PRIMARY)!=0;
+    m->bounds=(cp_rect){mi.rcMonitor.left/s,mi.rcMonitor.top/s,(mi.rcMonitor.right-mi.rcMonitor.left)/s,(mi.rcMonitor.bottom-mi.rcMonitor.top)/s};
+    m->work_area=(cp_rect){mi.rcWork.left/s,mi.rcWork.top/s,(mi.rcWork.right-mi.rcWork.left)/s,(mi.rcWork.bottom-mi.rcWork.top)/s};
+}
+typedef struct {cp_monitor *out;size_t cap,count;cp_dpi_for_mon_fn fn;} mon_enum_ctx;
+static BOOL CALLBACK enum_monitor_proc(HMONITOR hm,HDC dc,LPRECT r,LPARAM lp){
+    (void)dc;(void)r;mon_enum_ctx *ctx=(mon_enum_ctx *)lp;
+    if(ctx->out&&ctx->count<ctx->cap)fill_monitor_info(hm,ctx->fn,ctx->out+ctx->count);
+    ctx->count++;return TRUE;
+}
+size_t cp_monitors(cp_monitor *out,size_t capacity){
+    mon_enum_ctx ctx={out,out?capacity:0,0,dpi_for_monitor_fn()};
+    EnumDisplayMonitors(NULL,NULL,enum_monitor_proc,(LPARAM)&ctx);
+    return ctx.count;
+}
+bool cp_window_monitor(const cp_window *w,cp_monitor *out){
+    if(!owner(w)||!out)return false;
+    HMONITOR hm=MonitorFromWindow(w->hwnd,MONITOR_DEFAULTTONEAREST);if(!hm)return false;
+    fill_monitor_info(hm,dpi_for_monitor_fn(),out);
+    return true;
+}
+bool cp_window_set_maximize_rect(cp_window *w,cp_rect r){
+    if(!owner(w))return false;
+    if(isfinite(r.x)&&isfinite(r.y)&&isfinite(r.w)&&isfinite(r.h)&&r.w>0&&r.h>0){w->max_rect=r;w->has_max_rect=true;}
+    else w->has_max_rect=false;
+    return true;
+}
+bool cp_window_show_menu(cp_window *w,float x,float y){
+    if(!owner(w)||!isfinite(x)||!isfinite(y))return false;
+    HMENU sys=GetSystemMenu(w->hwnd,FALSE);if(!sys)return false;
+    float s=w->canvas.scale?w->canvas.scale:1.0f;
+    POINT pt={(LONG)roundf(x*s),(LONG)roundf(y*s)};
+    if(!ClientToScreen(w->hwnd,&pt))return false;
+    UINT cmd=(UINT)TrackPopupMenu(sys,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,w->hwnd,NULL);
+    if(cmd)PostMessageW(w->hwnd,WM_SYSCOMMAND,(WPARAM)cmd,0);
+    return true;
 }
 cp_window *cp_window_open(const cp_window_desc *desc){return cp_window_open_ex(desc,NULL);}
 cp_window *cp_window_open_ex(const cp_window_desc *desc,const cp_window_options *options){
@@ -544,28 +825,52 @@ cp_window *cp_window_open_ex(const cp_window_desc *desc,const cp_window_options 
     w->wake_message=RegisterWindowMessageW(L"C Port Lab wake 532219ef-4bb7-4e31-bdb3-d464d4b8af88");
     if(!w->wake_message){cp_window_destroy(w);return NULL;}
     w->taskbar_created=RegisterWindowMessageW(L"TaskbarButtonCreated");
-    wcscpy_s(w->font_family,128,L"Segoe UI");w->font_weight=FW_NORMAL;w->desc=*desc;w->running=true;w->dirty=true;
+    wcscpy_s(w->font_family,128,L"Segoe UI");w->font_weight=FW_NORMAL;w->desc=*desc;w->running=true;w->dirty=true;w->full_present_needed=true;
     QueryPerformanceFrequency(&w->frequency);QueryPerformanceCounter(&w->start);w->last=w->start;
     wchar_t *title=wide(desc->title?desc->title:"C port");if(!title){cp_window_destroy(w);return NULL;}
     DWORD style=w->options.decorated&&!w->options.transparent?WS_OVERLAPPEDWINDOW:WS_POPUP;if(!w->options.resizable)style&=~(WS_THICKFRAME|WS_MAXIMIZEBOX);DWORD ex=w->options.topmost?WS_EX_TOPMOST:0;if(w->options.transparent)ex|=WS_EX_LAYERED;if(w->options.skip_taskbar)ex|=WS_EX_TOOLWINDOW;
     int width=desc->width,height=desc->height;if(width<w->options.min_width)width=w->options.min_width;if(width>w->options.max_width)width=w->options.max_width;if(height<w->options.min_height)height=w->options.min_height;if(height>w->options.max_height)height=w->options.max_height;
+    if(w->options.parent&&!owner(w->options.parent)){cp_window_destroy(w);return NULL;}
+    HWND owner_hwnd=w->options.parent?w->options.parent->hwnd:NULL;
     UINT dpi=GetDpiForSystem();RECT r={0,0,MulDiv(width,(int)dpi,96),MulDiv(height,(int)dpi,96)};AdjustWindowRectExForDpi(&r,style,FALSE,ex,dpi);
-    HWND hwnd=CreateWindowExW(ex,wc.lpszClassName,title,style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,NULL,NULL,instance,w);free(title);
+    HWND hwnd=CreateWindowExW(ex,wc.lpszClassName,title,style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,owner_hwnd,NULL,instance,w);free(title);
     if(!hwnd){cp_window_destroy(w);return NULL;}
+    if(!w->options.decorated&&!w->options.transparent){
+        HMODULE dwm=LoadLibraryExW(L"dwmapi.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(dwm){
+            typedef HRESULT (WINAPI *dwm_attr_fn)(HWND,DWORD,LPCVOID,DWORD);
+            dwm_attr_fn set_attr=NULL;FARPROC p=GetProcAddress(dwm,"DwmSetWindowAttribute");memcpy(&set_attr,&p,sizeof p);
+            if(set_attr){DWORD pref=2;set_attr(hwnd,33,&pref,sizeof pref);}
+            FreeLibrary(dwm);
+        }
+    }
     DragAcceptFiles(hwnd,TRUE);
     if(w->options.click_through&&!cp_window_set_click_through(w,true)){cp_window_destroy(w);return NULL;}
     w->dc=CreateCompatibleDC(NULL);if(!w->dc){cp_window_destroy(w);return NULL;}
     GetClientRect(hwnd,&r);if(!resize(w,r.right,r.bottom)){cp_window_destroy(w);return NULL;}
     w->scene=cp_scene_create();if(!w->scene){cp_window_destroy(w);return NULL;}
     cp_ui_init(&w->ui,text,w);w->ui.font_backend=set_font;w->ui.native_window=hwnd;w->ui.native_access=cp_uia_attach(hwnd,&w->ui);
+    w->touchpad=cp_touchpad_attach(hwnd,touchpad_wake,w);
     w->color_text=cp_dw_text_create();w->ui.text_caret_side=text_caret_side;w->ui.text_hit_side=text_hit_side;w->ui.text_move_side=text_move_side;
     w->ui.text_caret=text_caret;w->ui.text_hit=text_hit;w->ui.text_selection=text_selection;w->ui.text_move=text_move;
     w->ui.transparent_background=w->options.transparent;if(w->options.transparent)w->ui.theme.background=0;
     w->next=windows;windows=w;
     if(w->options.has_position&&!cp_window_set_position(w,w->options.x,w->options.y)){cp_window_destroy(w);return NULL;}
+    else if(!w->options.has_position&&w->options.centered){
+        RECT wr,target={0};
+        if(GetWindowRect(hwnd,&wr)){
+            bool have=owner_hwnd&&GetWindowRect(owner_hwnd,&target);
+            if(!have){MONITORINFO mi={sizeof mi};mi.cbSize=sizeof mi;POINT z={0,0};have=GetMonitorInfoW(MonitorFromPoint(z,MONITOR_DEFAULTTOPRIMARY),&mi)!=FALSE;target=mi.rcWork;}
+            if(have){
+                int wx=target.left+((target.right-target.left)-(wr.right-wr.left))/2;
+                int wy=target.top+((target.bottom-target.top)-(wr.bottom-wr.top))/2;
+                SetWindowPos(hwnd,NULL,wx,wy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            }
+        }
+    }
     if(w->options.fullscreen&&!cp_window_set_fullscreen(w,true)){cp_window_destroy(w);return NULL;}
     if(w->taskbar_created)ChangeWindowMessageFilterEx(hwnd,w->taskbar_created,MSGFLT_ALLOW,NULL);
-    w->input.mouse_x=w->input.mouse_y=-1e9f;render_frame(w);if(w->hwnd){if(!w->options.hidden)ShowWindow(w->hwnd,w->options.unfocused?SW_SHOWNOACTIVATE:SW_SHOWDEFAULT);if(app_badge)cp_taskbar_overlay(w->hwnd,app_badge,badge_fill,badge_ink);if(desc->animated)SetTimer(w->hwnd,1,16,NULL);}return w;
+    w->input.mouse_x=w->input.mouse_y=-1e9f;render_frame(w);if(w->hwnd){if(!w->options.hidden)ShowWindow(w->hwnd,w->options.unfocused?SW_SHOWNOACTIVATE:SW_SHOWDEFAULT);if(app_badge)cp_taskbar_overlay(w->hwnd,app_badge,badge_fill,badge_ink);}return w;
 }
 int cp_windows_step(bool wait){
     MSG msg;

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 /* Owned premultiplied AARRGGBB. Initialize to zero and dispose once. */
-typedef struct {uint32_t *pixels,*scratch;size_t capacity,scratch_capacity;int width,height;float scale;void *render_state;} cp_layer;
+typedef struct cp_layer {uint32_t *pixels,*scratch;size_t capacity,scratch_capacity;int width,height;float scale;void *render_state;} cp_layer;
 typedef void (*cp_layer_paint)(cp_canvas *,void *user);
 void cp_layer_dispose(cp_layer *);
 /* Calls paint once, records its commands and replays over black/white to

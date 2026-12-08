@@ -98,9 +98,14 @@ static value resolve(resolver *,const ftl_node *);
 static void write_pattern(resolver *,output *,const ftl_node *);
 static const char *owned(resolver *r,const char *s){return ftl_copy(&r->arena,s,strlen(s));}
 static value error_value(resolver *r,const ftl_node *n){output o={0};if(n){if(n->kind==FTL_VARIABLE)append(&o,"$");if(n->kind==FTL_TERM)append(&o,"-");append(&o,n->name?n->name:"???");if(n->attribute){append(&o,".");append(&o,n->attribute);}if(n->kind==FTL_FUNCTION)append(&o,"()");}else append(&o,"???");const char *s=o.failed?NULL:owned(r,o.text?o.text:"");output_free(&o);return (value){VALUE_ERROR,s?s:"???",0,0};}
+#ifdef _WIN32
+static INIT_ONCE i18n_locale_once=INIT_ONCE_STATIC_INIT;static _locale_t i18n_locale;
+static BOOL CALLBACK init_i18n_locale(PINIT_ONCE once,PVOID parameter,PVOID *context){(void)once;(void)parameter;(void)context;i18n_locale=_create_locale(LC_NUMERIC,"C");return TRUE;}
+#endif
 static double parse_number(const char *text){
 #ifdef _WIN32
-    _locale_t locale=_create_locale(LC_NUMERIC,"C");if(!locale)return 0;double n=_strtod_l(text,NULL,locale);_free_locale(locale);return n;
+    InitOnceExecuteOnce(&i18n_locale_once,init_i18n_locale,NULL,NULL);
+    return i18n_locale?_strtod_l(text,NULL,i18n_locale):0;
 #else
     return strtod(text,NULL);
 #endif

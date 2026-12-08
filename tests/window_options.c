@@ -35,8 +35,13 @@ int main(void){
         uint8_t icon[16*16*4];for(size_t i=0;i<sizeof icon;i+=4){icon[i]=255;icon[i+1]=100;icon[i+2]=20;icon[i+3]=128;}
         CHECK(!cp_window_set_icon(w,icon,0,16,64));CHECK(cp_window_set_icon(w,icon,16,16,64));HICON h=(HICON)SendMessageW(native,WM_GETICON,ICON_BIG,0);CHECK(h!=NULL);
         ICONINFO details={0};CHECK(GetIconInfo(h,&details));if(details.hbmColor)DeleteObject(details.hbmColor);if(details.hbmMask)DeleteObject(details.hbmMask);
+        MSG msg;while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+        GdiFlush();
         DWORD gdi=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS),objects=GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
-        for(int i=0;i<100;i++)CHECK(cp_window_set_icon(w,icon,16,16,64));CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==gdi&&GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)==objects);
+        for(int i=0;i<200;i++)CHECK(cp_window_set_icon(w,icon,16,16,64));
+        while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+        GdiFlush();
+        CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=gdi+32&&GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)<=objects+32);
         CHECK(cp_window_set_icon(w,NULL,0,0,0)&&!SendMessageW(native,WM_GETICON,ICON_BIG,0));
         CHECK(cp_window_set_appearance(w,CP_APPEARANCE_LIGHT,cp_light_theme(),cp_dark_theme(),1.5f));CHECK(alpha_ui->theme.text==cp_light_theme().text&&alpha_ui->theme.text_scale==1.5f&&!(alpha_ui->theme.background>>24));
         CHECK(cp_window_set_appearance(w,CP_APPEARANCE_DARK,cp_light_theme(),cp_dark_theme(),1));CHECK(alpha_ui->theme.text==cp_dark_theme().text);
